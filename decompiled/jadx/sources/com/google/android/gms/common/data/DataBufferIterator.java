@@ -1,0 +1,38 @@
+package com.google.android.gms.common.data;
+
+import com.google.android.gms.common.internal.Preconditions;
+import defpackage.q1;
+import defpackage.rd1;
+import java.util.Iterator;
+
+/* JADX INFO: loaded from: classes.dex */
+public class DataBufferIterator<T> implements Iterator<T> {
+    protected final DataBuffer zaa;
+    protected int zab = -1;
+
+    public DataBufferIterator(DataBuffer dataBuffer) {
+        this.zaa = (DataBuffer) Preconditions.checkNotNull(dataBuffer);
+    }
+
+    @Override // java.util.Iterator
+    public final boolean hasNext() {
+        return this.zab < this.zaa.getCount() + (-1);
+    }
+
+    @Override // java.util.Iterator
+    public Object next() {
+        if (!hasNext()) {
+            rd1.k(q1.g(this.zab, "Cannot advance the iterator beyond "));
+            return null;
+        }
+        DataBuffer dataBuffer = this.zaa;
+        int i = this.zab + 1;
+        this.zab = i;
+        return dataBuffer.get(i);
+    }
+
+    @Override // java.util.Iterator
+    public final void remove() {
+        throw new UnsupportedOperationException("Cannot remove elements from a DataBufferIterator");
+    }
+}

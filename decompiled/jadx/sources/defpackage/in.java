@@ -1,0 +1,164 @@
+package defpackage;
+
+/* JADX WARN: Failed to restore enum class, 'enum' modifier and super class removed */
+/* JADX WARN: Unknown enum class pattern. Please report as an issue! */
+/* JADX INFO: loaded from: classes.dex */
+public final class in {
+    private static final /* synthetic */ in[] $VALUES;
+    public static final in Background;
+    public static final in Error;
+    public static final in ErrorContainer;
+    public static final in InverseOnSurface;
+    public static final in InversePrimary;
+    public static final in InverseSurface;
+    public static final in OnBackground;
+    public static final in OnError;
+    public static final in OnErrorContainer;
+    public static final in OnPrimary;
+    public static final in OnPrimaryContainer;
+    public static final in OnPrimaryFixed;
+    public static final in OnPrimaryFixedVariant;
+    public static final in OnSecondary;
+    public static final in OnSecondaryContainer;
+    public static final in OnSecondaryFixed;
+    public static final in OnSecondaryFixedVariant;
+    public static final in OnSurface;
+    public static final in OnSurfaceVariant;
+    public static final in OnTertiary;
+    public static final in OnTertiaryContainer;
+    public static final in OnTertiaryFixed;
+    public static final in OnTertiaryFixedVariant;
+    public static final in Outline;
+    public static final in OutlineVariant;
+    public static final in Primary;
+    public static final in PrimaryContainer;
+    public static final in PrimaryFixed;
+    public static final in PrimaryFixedDim;
+    public static final in Scrim;
+    public static final in Secondary;
+    public static final in SecondaryContainer;
+    public static final in SecondaryFixed;
+    public static final in SecondaryFixedDim;
+    public static final in Surface;
+    public static final in SurfaceBright;
+    public static final in SurfaceContainer;
+    public static final in SurfaceContainerHigh;
+    public static final in SurfaceContainerHighest;
+    public static final in SurfaceContainerLow;
+    public static final in SurfaceContainerLowest;
+    public static final in SurfaceDim;
+    public static final in SurfaceTint;
+    public static final in SurfaceVariant;
+    public static final in Tertiary;
+    public static final in TertiaryContainer;
+    public static final in TertiaryFixed;
+    public static final in TertiaryFixedDim;
+
+    static {
+        in inVar = new in("Background", 0);
+        Background = inVar;
+        in inVar2 = new in("Error", 1);
+        Error = inVar2;
+        in inVar3 = new in("ErrorContainer", 2);
+        ErrorContainer = inVar3;
+        in inVar4 = new in("InverseOnSurface", 3);
+        InverseOnSurface = inVar4;
+        in inVar5 = new in("InversePrimary", 4);
+        InversePrimary = inVar5;
+        in inVar6 = new in("InverseSurface", 5);
+        InverseSurface = inVar6;
+        in inVar7 = new in("OnBackground", 6);
+        OnBackground = inVar7;
+        in inVar8 = new in("OnError", 7);
+        OnError = inVar8;
+        in inVar9 = new in("OnErrorContainer", 8);
+        OnErrorContainer = inVar9;
+        in inVar10 = new in("OnPrimary", 9);
+        OnPrimary = inVar10;
+        in inVar11 = new in("OnPrimaryContainer", 10);
+        OnPrimaryContainer = inVar11;
+        in inVar12 = new in("OnPrimaryFixed", 11);
+        OnPrimaryFixed = inVar12;
+        in inVar13 = new in("OnPrimaryFixedVariant", 12);
+        OnPrimaryFixedVariant = inVar13;
+        in inVar14 = new in("OnSecondary", 13);
+        OnSecondary = inVar14;
+        in inVar15 = new in("OnSecondaryContainer", 14);
+        OnSecondaryContainer = inVar15;
+        in inVar16 = new in("OnSecondaryFixed", 15);
+        OnSecondaryFixed = inVar16;
+        in inVar17 = new in("OnSecondaryFixedVariant", 16);
+        OnSecondaryFixedVariant = inVar17;
+        in inVar18 = new in("OnSurface", 17);
+        OnSurface = inVar18;
+        in inVar19 = new in("OnSurfaceVariant", 18);
+        OnSurfaceVariant = inVar19;
+        in inVar20 = new in("OnTertiary", 19);
+        OnTertiary = inVar20;
+        in inVar21 = new in("OnTertiaryContainer", 20);
+        OnTertiaryContainer = inVar21;
+        in inVar22 = new in("OnTertiaryFixed", 21);
+        OnTertiaryFixed = inVar22;
+        in inVar23 = new in("OnTertiaryFixedVariant", 22);
+        OnTertiaryFixedVariant = inVar23;
+        in inVar24 = new in("Outline", 23);
+        Outline = inVar24;
+        in inVar25 = new in("OutlineVariant", 24);
+        OutlineVariant = inVar25;
+        in inVar26 = new in("Primary", 25);
+        Primary = inVar26;
+        in inVar27 = new in("PrimaryContainer", 26);
+        PrimaryContainer = inVar27;
+        in inVar28 = new in("PrimaryFixed", 27);
+        PrimaryFixed = inVar28;
+        in inVar29 = new in("PrimaryFixedDim", 28);
+        PrimaryFixedDim = inVar29;
+        in inVar30 = new in("Scrim", 29);
+        Scrim = inVar30;
+        in inVar31 = new in("Secondary", 30);
+        Secondary = inVar31;
+        in inVar32 = new in("SecondaryContainer", 31);
+        SecondaryContainer = inVar32;
+        in inVar33 = new in("SecondaryFixed", 32);
+        SecondaryFixed = inVar33;
+        in inVar34 = new in("SecondaryFixedDim", 33);
+        SecondaryFixedDim = inVar34;
+        in inVar35 = new in("Surface", 34);
+        Surface = inVar35;
+        in inVar36 = new in("SurfaceBright", 35);
+        SurfaceBright = inVar36;
+        in inVar37 = new in("SurfaceContainer", 36);
+        SurfaceContainer = inVar37;
+        in inVar38 = new in("SurfaceContainerHigh", 37);
+        SurfaceContainerHigh = inVar38;
+        in inVar39 = new in("SurfaceContainerHighest", 38);
+        SurfaceContainerHighest = inVar39;
+        in inVar40 = new in("SurfaceContainerLow", 39);
+        SurfaceContainerLow = inVar40;
+        in inVar41 = new in("SurfaceContainerLowest", 40);
+        SurfaceContainerLowest = inVar41;
+        in inVar42 = new in("SurfaceDim", 41);
+        SurfaceDim = inVar42;
+        in inVar43 = new in("SurfaceTint", 42);
+        SurfaceTint = inVar43;
+        in inVar44 = new in("SurfaceVariant", 43);
+        SurfaceVariant = inVar44;
+        in inVar45 = new in("Tertiary", 44);
+        Tertiary = inVar45;
+        in inVar46 = new in("TertiaryContainer", 45);
+        TertiaryContainer = inVar46;
+        in inVar47 = new in("TertiaryFixed", 46);
+        TertiaryFixed = inVar47;
+        in inVar48 = new in("TertiaryFixedDim", 47);
+        TertiaryFixedDim = inVar48;
+        $VALUES = new in[]{inVar, inVar2, inVar3, inVar4, inVar5, inVar6, inVar7, inVar8, inVar9, inVar10, inVar11, inVar12, inVar13, inVar14, inVar15, inVar16, inVar17, inVar18, inVar19, inVar20, inVar21, inVar22, inVar23, inVar24, inVar25, inVar26, inVar27, inVar28, inVar29, inVar30, inVar31, inVar32, inVar33, inVar34, inVar35, inVar36, inVar37, inVar38, inVar39, inVar40, inVar41, inVar42, inVar43, inVar44, inVar45, inVar46, inVar47, inVar48};
+    }
+
+    public static in valueOf(String str) {
+        return (in) Enum.valueOf(in.class, str);
+    }
+
+    public static in[] values() {
+        return (in[]) $VALUES.clone();
+    }
+}

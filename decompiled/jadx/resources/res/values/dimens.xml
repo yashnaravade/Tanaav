@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="mapbox_defaultMultiTapMovementThreshold">5dp</dimen>
+    <dimen name="mapbox_defaultScaleSpanSinceStartThreshold">7dp</dimen>
+    <dimen name="mapbox_defaultShovePixelThreshold">16dp</dimen>
+    <dimen name="mapbox_internalMinSpan24">6mm</dimen>
+    <dimen name="maplibre_angular_velocity_multiplier">1.3dp</dimen>
+    <dimen name="maplibre_density_constant">0.29dp</dimen>
+    <dimen name="maplibre_eight_dp">8dp</dimen>
+    <dimen name="maplibre_four_dp">4dp</dimen>
+    <dimen name="maplibre_infowindow_margin">8dp</dimen>
+    <dimen name="maplibre_infowindow_tipview_width">8dp</dimen>
+    <dimen name="maplibre_locationComponentTrackingInitialMoveThreshold">25dp</dimen>
+    <dimen name="maplibre_locationComponentTrackingMultiFingerMoveThreshold">400dp</dimen>
+    <dimen name="maplibre_minimum_angled_scale_speed">0.9dp</dimen>
+    <dimen name="maplibre_minimum_angular_velocity">0.1dp</dimen>
+    <dimen name="maplibre_minimum_move_threshold">4dp</dimen>
+    <dimen name="maplibre_minimum_scale_span_when_rotating">75dp</dimen>
+    <dimen name="maplibre_minimum_scale_speed">0.6dp</dimen>
+    <dimen name="maplibre_minimum_scale_velocity">225dp</dimen>
+    <dimen name="maplibre_ninety_two_dp">92dp</dimen>
+</resources>
