@@ -12,9 +12,9 @@ The longer term goal is a complete companion with offline maps and routing, live
 
 Windows PowerShell; workspace `C:\Users\yash\Desktop\Stuff\Tanaav`. Existing buildable project is `tanaav\`. Original references and decompiled outputs are separate from that project.
 
-* Official TVS Connect archive: `TVS-Connect_8.14.3_apkcube.apks`, previously at `C:\Users\yash\Downloads\TVS-Connect_8.14.3_apkcube.apks`. Package `com.tvsm.connect`, version 8.14.3, version code 339 reported by Copilot. The archive includes `base.apk` containing 16 DEX files; configuration splits reportedly contain no DEX.
-* Prior reference app: `DashNav-releases.apk`, package `com.rtxon.cockpit`; earlier JADX and Apktool analysis under `original/`, `decompiled/`, and `analysis/` may exist. Treat it as a separate reference, not the official TVS app or the buildable Tanaav source.
-* Tanaav APK: package `com.tanaav.cockpit`, debug build. Latest reported build is `tanaav\app\build\outputs\apk\debug\app-debug.apk`. Verify file freshness.
+* Official TVS Connect archive: `TVS-Connect_8.14.3_apkcube.apks`, secondary protocol reference (`C:\Users\yash\AppData\Local\Temp\tvs-connect-8.14.3-jadx\sources`).
+* Primary protocol & feature reference: `DashNav-releases.apk`, package `com.rtxon.cockpit`; decompiled JADX & Apktool Smali outputs under `decompiled/` (`RtxBleClient`, `RtxProtocol`, `RtxWifiConnector`, `RtxTcpClients`, `RtxVideoStreamer`, `RtxRtpFramer`, `rm.smali`/`tm.java`/`mv.java`/`hl.java`/`dp0.java`, etc.). Working physical RTX 300 behavior in DashNav makes it the primary projection compatibility baseline while strictly excluding auth/Supabase/lockdown/cloud-sync/proprietary-keys/auto-SMS.
+* Tanaav APK: package `com.tanaav.cockpit`, debug build at `tanaav\app\build\outputs\apk\debug\app-debug.apk` (Phase 2B verified on `RMX5061` Android 17 device).
 * Official decompilation exists at `C:\Users\yash\AppData\Local\Temp\tvs-connect-8.14.3-jadx\sources` (cross-checked in Phase 1 validation). If cleared in future sessions, extract `base.apk` from the archive and decompile locally without modifying reference inputs.
 * Existing specifications inspected: `analysis/spec/ble-protocol-spec.md`, `analysis/spec/wifi-tcp-video-spec.md`, `analysis/spec/kotlin-project-blueprint.md`, `analysis/spec/android-bridges-and-local-specs.md`. Phase 1 reports: `tanaav/PHASE1_CHANGELOG.md` and `tanaav/PHASE1_VALIDATION.md`.
 * Verified JDK: `C:\Program Files\Microsoft\jdk-17.0.21.21-hotspot`. `tanaav/local.properties` points to `C:\Users\yash\AppData\Local\Android\Sdk`.
@@ -30,6 +30,7 @@ Key app files under `app/src/main/kotlin/com/tanaav/cockpit/`:
 * `clusterlink/ClusterWifiLink.kt`: connects to cluster access point with DashNav-aligned specifier request & existing link reuse.
 * `clusterlink/ClusterTcpLink.kt`: TCP control (`4444` via `RtxTcpStreamParser`) and configurable port `2000` heartbeat.
 * `clusterlink/UdpSocketFactory.kt` & `clusterlink/HudVideoStreamer.kt`: single-bind unbound UDP socket configuration, stage telemetry, H264 Canvas/Surface/`MediaProjection` encoding, RTP transmission, and sequence ACKs.
+* `clusterlink/ProjectionTraceExporter.kt`: formats redacted `.txt` projection trace & failure diagnosis reports.
 * `clusterlink/ProtocolDiagnosticsRecorder.kt`: redacted diagnostic capture and TSV export.
 * `clusterlink/BleBondStore.kt`: local preferences and bond/credential persistence.
 * `ui/theme/Theme.kt`, `ui/components/CockpitComponents.kt`, `ui/screens/*.kt`, `ui/DiagnosticsScreen.kt`: Jetpack Compose Material 3 UI (Dashboard, Projection, Navigation, Diagnostics, Settings).

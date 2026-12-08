@@ -341,7 +341,10 @@ fun DashboardContent(
                 if (state.subsystems.overallProjection == OverallProjectionState.FAILED &&
                     state.subsystems.canStartOrRetryProjection
                 ) {
-                    OutlinedButton(onClick = onRetryProjection) {
+                    OutlinedButton(
+                        onClick = onRetryProjection,
+                        modifier = Modifier.testTag("btn_dashboard_retry_projection"),
+                    ) {
                         Text("Retry Projection")
                     }
                 }

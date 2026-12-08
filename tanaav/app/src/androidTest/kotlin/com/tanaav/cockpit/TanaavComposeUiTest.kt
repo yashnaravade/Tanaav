@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.tanaav.cockpit.clusterlink.ClusterLinkRepository
 import com.tanaav.cockpit.clusterlink.ClusterUiState
@@ -21,7 +22,10 @@ import com.tanaav.protocol.BleSubsystemState
 import com.tanaav.protocol.DisconnectForensics
 import com.tanaav.protocol.EncoderSubsystemState
 import com.tanaav.protocol.OverallProjectionState
+import com.tanaav.protocol.ProjectionFailureCondition
+import com.tanaav.protocol.ProjectionProfile
 import com.tanaav.protocol.ProjectionSourceMode
+import com.tanaav.protocol.ProjectionTraceState
 import com.tanaav.protocol.ProjectionVerifiedState
 import com.tanaav.protocol.SubsystemSnapshot
 import com.tanaav.protocol.TcpControlFrame
@@ -76,7 +80,7 @@ class TanaavComposeUiTest {
         composeRule.onNodeWithText("BLE CONNECTED").assertExists()
         composeRule.onNodeWithText("WIFI CONNECTED").assertExists()
         composeRule.onNodeWithText("TCP READY").assertExists()
-        composeRule.onNodeWithText("Retry Projection").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("btn_dashboard_retry_projection").performScrollTo().assertIsEnabled().performClick()
         assertTrue(retried)
     }
 
@@ -113,14 +117,60 @@ class TanaavComposeUiTest {
                     onRejectTftVisible = {},
                     onUpdateAdvanced = {},
                     onRenderPreviewFrame = {},
+                    onExportProjectionTrace = {},
                 )
             }
         }
 
         composeRule.onNodeWithText("LOCAL CANVAS PREVIEW ONLY — NOT CLUSTER TFT VERIFICATION").assertExists()
-        composeRule.onNodeWithText("UNVERIFIED").assertExists()
-        composeRule.onNodeWithTag("btn_confirm_tft").performClick()
+        composeRule.onNodeWithText("UNVERIFIED").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("btn_confirm_tft").performScrollTo().performClick()
         assertTrue(confirmed)
+    }
+
+    @Test
+    fun projectionScreenDisplaysTraceDiagnosisAndExportControl() {
+        var exported = false
+        val diagnosedState = ClusterUiState(
+            phase = LinkPhase.UDP_TRANSMITTING,
+            wifiConnected = true,
+            tcpReadiness = TcpReadiness(serverReady = true, heartbeatReady = true),
+            hudRendererActive = true,
+            projectionTrace = ProjectionTraceState(
+                projectionProfile = ProjectionProfile.DASHNAV_COMPAT,
+                sessionId = "proj-42",
+                encoderName = "c2.mtk.avc.encoder",
+                firstRtpHeaderHex = "806000010000002A",
+                firstRtpFuSummary = "7C87",
+                rtpPacketsProduced = 15L,
+                udpAckCount = 0L,
+                failureCondition = ProjectionFailureCondition.NO_ACK_RECEIVED,
+            ),
+        )
+        composeRule.setContent {
+            TanaavTheme {
+                ProjectionContent(
+                    state = diagnosedState,
+                    onSelectSource = {},
+                    onStartTestPattern = {},
+                    onStartIndependentHud = {},
+                    onRequestMediaProjection = {},
+                    onStopProjection = {},
+                    onRetryProjection = {},
+                    onConfirmTftVisible = {},
+                    onRejectTftVisible = {},
+                    onUpdateAdvanced = {},
+                    onRenderPreviewFrame = {},
+                    onExportProjectionTrace = { exported = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("NO_ACK_RECEIVED").performScrollTo().assertExists()
+        composeRule.onNodeWithText(ProjectionFailureCondition.NO_ACK_RECEIVED.userMessage).performScrollTo().assertExists()
+        composeRule.onNodeWithText("806000010000002A (7C87)").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("btn_export_projection_trace").performScrollTo().performClick()
+        assertTrue(exported)
     }
 
     @Test

@@ -1,0 +1,62 @@
+.class public final synthetic Lz50;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+# interfaces
+.implements Lke0;
+
+
+# instance fields
+.field public final synthetic d:B
+
+.field public final synthetic e:Ljava/lang/Object;
+
+
+# direct methods
+.method public synthetic constructor <init>(Ljava/lang/Object;B)V
+    .locals 0
+
+    iput-byte p2, p0, Lz50;->d:B
+
+    iput-object p1, p0, Lz50;->e:Ljava/lang/Object;
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    return-void
+.end method
+
+
+# virtual methods
+.method public final invoke()Ljava/lang/Object;
+    .locals 2
+
+    iget-byte v0, p0, Lz50;->d:B
+
+    sget-object v1, Lu82;->a:Lu82;
+
+    iget-object p0, p0, Lz50;->e:Ljava/lang/Object;
+
+    packed-switch v0, :pswitch_data_0
+
+    return-object p0
+
+    :pswitch_0
+    check-cast p0, Lke0;
+
+    invoke-interface {p0}, Lke0;->invoke()Ljava/lang/Object;
+
+    return-object v1
+
+    :pswitch_1
+    check-cast p0, Lke0;
+
+    invoke-interface {p0}, Lke0;->invoke()Ljava/lang/Object;
+
+    return-object v1
+
+    :pswitch_data_0
+    .packed-switch 0x0
+        :pswitch_1
+        :pswitch_0
+    .end packed-switch
+.end method

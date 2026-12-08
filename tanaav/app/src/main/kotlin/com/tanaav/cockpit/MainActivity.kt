@@ -139,6 +139,20 @@ fun TanaavRootScreen(repository: ClusterLinkRepository) {
         }
     }
 
+    val projectionTraceExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                repository.exportProjectionTrace(uri)
+                exportError = null
+            } catch (error: Exception) {
+                exportError = "${error.javaClass.simpleName}: ${error.message ?: "projection trace export failed"}"
+                repository.addLog("Projection trace export failed: $exportError")
+            }
+        }
+    }
+
     val mediaProjectionManager = remember {
         context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
     }
@@ -284,6 +298,7 @@ fun TanaavRootScreen(repository: ClusterLinkRepository) {
                 onRejectTftVisible = { repository.markProjectionNotVisible() },
                 onUpdateAdvanced = repository::updateAdvancedConfig,
                 onRenderPreviewFrame = repository::renderLocalPreviewToCanvas,
+                onExportProjectionTrace = { projectionTraceExportLauncher.launch("tanaav-rtx300-projection-trace.txt") },
                 modifier = contentModifier,
             )
 

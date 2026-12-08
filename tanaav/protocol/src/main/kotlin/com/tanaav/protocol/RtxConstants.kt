@@ -14,6 +14,7 @@ object RtxConstants {
 
     const val VIDEO_WIDTH = 416
     const val VIDEO_HEIGHT = 320
+    const val VIDEO_MIME = "video/avc"
     const val MIN_HUD_FPS = 4
     const val DEFAULT_HUD_FPS = 9
     const val MAX_HUD_FPS = 9

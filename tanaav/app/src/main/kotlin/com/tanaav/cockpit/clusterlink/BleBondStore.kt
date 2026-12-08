@@ -2,7 +2,9 @@ package com.tanaav.cockpit.clusterlink
 
 import android.content.Context
 import com.tanaav.protocol.HeartbeatProjectionFlagMode
+import com.tanaav.protocol.ProjectionProfile
 import com.tanaav.protocol.ProjectionSourceMode
+import com.tanaav.protocol.RtpKeyFrameFuType
 import com.tanaav.protocol.RtxConstants
 import com.tanaav.protocol.ThemePreference
 import com.tanaav.protocol.WifiCredentialOrigin
@@ -32,7 +34,7 @@ class BleBondStore(context: Context) {
 
     var wifiCredentialMac: String?
         get() = prefs.getString("wifi_pw_mac", null)
-        set(value) = prefs.edit().putString("wifi_pw_mac", value).apply()
+        set(value) = settings.edit().putString("wifi_pw_mac", value).apply()
 
     var wifiCredentialOriginName: String
         get() = prefs.getString("wifi_pw_origin", WifiCredentialOrigin.NONE.name)
@@ -71,6 +73,18 @@ class BleBondStore(context: Context) {
     var triggerSoftApBeforeWifi: Boolean
         get() = settings.getBoolean("trigger_softap_wifi", true)
         set(value) = settings.edit().putBoolean("trigger_softap_wifi", value).apply()
+
+    var autoStartProjectionOnTcpReady: Boolean
+        get() = settings.getBoolean("auto_start_proj_tcp", true)
+        set(value) = settings.edit().putBoolean("auto_start_proj_tcp", value).apply()
+
+    var projectionProfile: ProjectionProfile
+        get() = enumValueOrDefault(settings.getString("proj_profile", null), ProjectionProfile.DASHNAV_COMPAT)
+        set(value) = settings.edit().putString("proj_profile", value.name).apply()
+
+    var keyFrameFuType: RtpKeyFrameFuType
+        get() = enumValueOrDefault(settings.getString("rtp_key_fu_type", null), RtpKeyFrameFuType.DASHNAV_COMPAT_NAL7)
+        set(value) = settings.edit().putString("rtp_key_fu_type", value.name).apply()
 
     var themePreference: ThemePreference
         get() = enumValueOrDefault(settings.getString("theme_pref", null), ThemePreference.DARK_AUTOMOTIVE)

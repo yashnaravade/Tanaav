@@ -18,24 +18,23 @@ Completed in code (`tanaav/PHASE2A_REPORT.md`):
 
 Exit gate: stationary physical RTX 300 confirmation of automatic Wi-Fi connection, zero UDP bind errors, Retry Projection recovery, actual visible TFT video (operator confirmed), and screen-locked streaming endurance.
 
-## Phase 2B: verified RTX protocol coverage & offline navigation engine
+## Phase 2B — Checkpoint A: DashNav Projection Compatibility & Traceability (Code & 77 JVM + 7 RMX5061 Device Tests Complete)
 
-Capture official and Tanaav sessions, resolve model-specific routing, compare wire sequence, verify `0x11`, `0x18`, `0x5F` raw values and units, investigate unknown opcodes, verify TCP response semantics and document protocol. Do not expose speculative diagnostics as live facts. Exit gate: verified supported fields and documented unsupported/unknown ones.
+Completed in code (`tanaav/PHASE2B_REPORT.md`, `tanaav/DASHNAV_COMPATIBILITY_ANALYSIS.md`, `tanaav/DASHNAV_FEATURE_PARITY.md`):
+* Default `DASHNAV_COMPAT` projection profile preserving Phase 2A auto Wi-Fi & Material 3 UI (`ProjectionProfile`, `RtpKeyFrameFuType.DASHNAV_COMPAT_NAL7` fixing `0x7C 0x87` + single-chunk `0x87`/`0x81` bug)
+* Staggered TCP warmup (`null` -> `1s` -> `0x55`/`0xAA` -> `2s` -> `HudVideoStreamer.start()` + `requestSyncFrame()`, `sendProjectionStopNow()`)
+* DashNav `RtxVideoStreamer` alignment (`-8` thread priority, 0-based `ptsUs`, `inFlightFrames < 2`, `MIN_DRAIN_GAP_MS = 16`, `(999+fps)/fps` period, `frameWakeLock` dirty-wake, monotonic `tsMs`, direct CSD pass-through, 5-error drain retry, silent ACK resilience)
+* 8-condition `ProjectionFailureClassifier`, `ProjectionTraceState`, screen-lock state tracking, and `.txt` **Export Projection Trace** UI
+* Verified: **77 JVM tests** (`62` `:protocol` + `15` `:app`), **7 instrumentation tests on `RMX5061 - 17`** (real `c2.mtk.avc.encoder` -> `0x7C 87` pipeline + 6 Compose UI tests), fresh `app-debug.apk`.
 
-## Phase 3: reliable TFT projection
+Exit gate: stationary physical RTX 300 operator confirmation of visible TFT output and locked-screen continuity (Checkpoints B & C wait behind Checkpoint A sign-off).
 
-Make stationary test pattern work reliably over WiFi/TCP/H264/RTP. Validate encoder settings, sequence-correlated ACKs, packet handling and teardown. Compare official packets when necessary. Test locked screen, foreground service lifetime and battery/network behavior. Exit gate: real TFT visible output persists with screen locked, confirmed by user. No speculative configuration changes.
+## Checkpoint B: Offline/Hybrid Navigation & HUD Map Projection (Design Complete in `DASHNAV_FEATURE_PARITY.md`)
 
-## Phase 4: phone integration
+Port cleanroom Kotlin equivalents of DashNav HUD tile/route renderer (`hl.java`), `hud_tiles_v2` local cache (`dp0.java`), OSRM/Nominatim/Overpass/offline router adapters (`sv0.java`/`y1.java`/`i91.java`), `NavState`/`RouteStep` `0x4E` auto-emitter, `geo:`/Maps share intents, Saved Places, and decoupled MapLibre preview (`NavigationScreen`).
 
-Optional Android media sessions, track metadata, media controls, caller state and notifications. Permission minimization and clear unavailable states. Verify cluster button actions and supported behavior. Avoid distracting features and unauthorized automatic call actions.
+## Checkpoint C: Phone Integration, Ride Recording & Local Garage (Design Complete in `DASHNAV_FEATURE_PARITY.md`)
 
-## Phase 5: offline navigation
-
-Evaluate map renderer, licensed offline map data, offline routing engine, GPS, destination search, route guidance, rerouting and navigation projection. Render independent of visible Activity/screen. Optional online search/traffic only if clearly labelled. Offline after required data download, with transparent storage needs.
-
-## Phase 6: full companion features
-
-Local ride recording, GPS playback, trip comparison, mileage/fuel log, maintenance, saved places, export/restore, optional analytics and supported personalization. Separate calculated metrics from direct sensor measurements. No firmware/safety critical vehicle control.
+Opt-in `TanaavNotificationListener` (calls/media), phone battery/signal (`0x5B`), `RideRepository` + `RideSaveEvaluator` + GPX/JSON export, `TelemetryEstimator` (`12.5L` tank, observed tank-to-tank mileage), fuel logs, and local backup/restore. Exclude auth/Supabase/lockdown/keys/auto-SMS permanently.
 
 The roadmap order is a planning recommendation. The user must authorize later implementation phases. If hardware evidence changes the priorities, explain why before expanding scope.

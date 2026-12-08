@@ -33,6 +33,7 @@ class ClusterTcpLink(
     private val diagnostics: ProtocolDiagnosticsRecorder = ProtocolDiagnosticsRecorder(),
     private val sessionIdProvider: () -> String = { "none" },
     private val onHeartbeatLost: () -> Unit = {},
+    private val onFlagTransition: (String) -> Unit = {},
 ) {
     @Volatile private var running = false
     private var heartbeatThread: Thread? = null
@@ -54,11 +55,14 @@ class ClusterTcpLink(
     fun start(network: Network, localIpv4: String?) {
         stop(null)
         running = true
+        // Match DashNav RtxTcpClients.start(): start baseline heartbeats with projectionActive = null (22 bytes).
+        projectionActiveValue = null
         streamParser.reset()
         _streamDiagnostics.value = TcpStreamDiagnostics()
         _recentControlFrames.value = emptyList()
-        _heartbeat.value = TcpHeartbeatState(projectionActiveFlag = projectionActiveValue)
+        _heartbeat.value = TcpHeartbeatState(projectionActiveFlag = null)
         _readiness.value = TcpReadiness()
+        onFlagTransition("init->null")
         startControlServer(localIpv4)
         startHeartbeat(network)
     }
@@ -300,10 +304,37 @@ class ClusterTcpLink(
     }
 
     fun setProjectionActive(active: Boolean?) {
+        val label = when (active) {
+            true -> "0xAA"
+            false -> "0x55"
+            null -> "null"
+        }
+        val prevLabel = when (projectionActiveValue) {
+            true -> "0xAA"
+            false -> "0x55"
+            null -> "null"
+        }
         if (projectionActiveValue != active) {
             projectionActiveValue = active
-            onRawHex("TCP2000 projectionActive flag set to ${active ?: "null"}")
+            onRawHex("TCP2000 projectionActive flag changed $prevLabel -> $label")
+            onFlagTransition("$prevLabel->$label")
             _heartbeat.value = _heartbeat.value.copy(projectionActiveFlag = active)
+        }
+    }
+
+    fun sendProjectionStopNow(network: Network?, skipNetworkPackets: Boolean = false) {
+        setProjectionActive(false)
+        if (skipNetworkPackets || network == null) return
+        repeat(2) { index ->
+            try {
+                val packet = RtxTcpHeartbeatEncoder.build(
+                    rollingSequence++,
+                    frameSequence++,
+                    false,
+                )
+                sendPacket(network, packet, 450, if (index == 0) 80 else 110)
+            } catch (_: Throwable) {
+            }
         }
     }
 

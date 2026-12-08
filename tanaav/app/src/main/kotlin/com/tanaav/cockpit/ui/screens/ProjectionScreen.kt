@@ -50,8 +50,11 @@ import com.tanaav.cockpit.ui.theme.LocalTanaavColors
 import com.tanaav.protocol.HeartbeatProjectionFlagMode
 import com.tanaav.protocol.OverallProjectionState
 import com.tanaav.protocol.ProjectionAdvancedConfig
+import com.tanaav.protocol.ProjectionFailureCondition
+import com.tanaav.protocol.ProjectionProfile
 import com.tanaav.protocol.ProjectionSourceMode
 import com.tanaav.protocol.ProjectionVerifiedState
+import com.tanaav.protocol.RtpKeyFrameFuType
 import com.tanaav.protocol.RtxConstants
 import kotlinx.coroutines.delay
 
@@ -69,6 +72,7 @@ fun ProjectionContent(
     onRejectTftVisible: () -> Unit,
     onUpdateAdvanced: ((ProjectionAdvancedConfig) -> ProjectionAdvancedConfig) -> Unit,
     onRenderPreviewFrame: (Canvas) -> Unit,
+    onExportProjectionTrace: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val ext = LocalTanaavColors.current
@@ -273,17 +277,63 @@ fun ProjectionContent(
             subtitle = state.streamStats.encoderConfiguration ?: "Encoder idle",
         ) {
             SubsystemBadgeRow(state.subsystems)
-            KeyValueRow("Measured / Target FPS", "${state.streamStats.fps} / ${state.streamStats.configuredFps.coerceAtLeast(state.fps)} fps")
-            KeyValueRow("Packets Sent (UDP 5000)", "${state.streamStats.packetsSent}")
+            KeyValueRow("Measured / Target FPS", "${state.streamStats.fps} render / ${state.streamStats.encodeFps} enc / ${state.streamStats.configuredFps.coerceAtLeast(state.fps)} target")
+            KeyValueRow("Packets Sent (UDP 5000)", "${state.streamStats.packetsSent} (${state.streamStats.bytesSent}B)")
             KeyValueRow("UDP 5001 ACKs", "${state.streamStats.ackCount} matched=${state.streamStats.acknowledgedPackets} lastSeq=${state.streamStats.lastAckSequence ?: "--"}")
             KeyValueRow("Dropped Frames", "${state.streamStats.droppedFrames}")
             KeyValueRow("Socket Init Stage", state.streamStats.lastSocketStage ?: "--")
             KeyValueRow("Last Error", state.subsystems.projectionErrorDetail ?: state.streamStats.lastError ?: "None")
         }
 
+        val trace = state.projectionTrace
+        CockpitCard(
+            title = "Projection Trace & Failure Diagnosis",
+            subtitle = "Profile: ${trace.projectionProfile.name} • Session ${trace.sessionId}",
+            badge = {
+                val (label, tone) = when (trace.failureCondition) {
+                    ProjectionFailureCondition.NONE -> "HEALTHY" to PillTone.GOOD
+                    ProjectionFailureCondition.NO_ACK_RECEIVED,
+                    ProjectionFailureCondition.ACK_WITHOUT_VISIBLE_TFT,
+                    ProjectionFailureCondition.TFT_VIDEO_FROZEN -> trace.failureCondition.name to PillTone.WARN
+                    else -> trace.failureCondition.name to PillTone.FAIL
+                }
+                StatusPill(label, tone)
+            },
+        ) {
+            if (trace.failureCondition != ProjectionFailureCondition.NONE) {
+                Text(
+                    text = trace.failureCondition.userMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.fail,
+                )
+            }
+            if (trace.screenLockedSeenDuringStream) {
+                StatusPill(
+                    label = if (trace.stoppedAfterScreenLock) "STOPPED AFTER SCREEN LOCK" else "SCREEN LOCKED DURING STREAM",
+                    tone = if (trace.stoppedAfterScreenLock) PillTone.FAIL else PillTone.ACCENT,
+                )
+            }
+            KeyValueRow("Profile / FU-A", "${trace.projectionProfile.name} / ${state.advancedConfig.keyFrameFuType.name}")
+            KeyValueRow("Encoder / Format", "${trace.encoderName ?: "--"} • ${trace.actualOutputFormat ?: trace.configuredFormat ?: "--"}")
+            KeyValueRow("UDP TX -> Remote", "${trace.localUdpEndpoint ?: "--"} -> ${trace.remoteUdpEndpoint}")
+            KeyValueRow("Socket Stages", "TX=${trace.txSocketStage ?: "--"} • ACK=${trace.ackSocketStage ?: "--"}")
+            KeyValueRow("Render / Encode FPS", "${trace.renderFps} render / ${trace.encodeFps} encode fps")
+            KeyValueRow("Frames (Rend/Enc/IDR)", "${trace.renderedFramesCount} / ${trace.encodedFramesCount} / ${trace.idrFramesCount}")
+            KeyValueRow("CSD / SPS / PPS", "csd=${trace.codecConfigOutputCount} (${trace.firstCodecConfigBytes}B) • sps=${trace.spsLengthBytes}B • pps=${trace.ppsLengthBytes}B")
+            KeyValueRow("First RTP Header", "${trace.firstRtpHeaderHex ?: "--"} (${trace.firstRtpFuSummary ?: "--"})")
+            KeyValueRow("First UDP ACK", trace.firstAckHex?.let { "${trace.firstAckLengthBytes}B $it" } ?: "--")
+            KeyValueRow("TCP Flag / History", "${trace.currentTcpFlagHex} (${state.tcpFlagHistory.takeLast(4).joinToString(" -> ").ifEmpty { "--" }})")
+            OutlinedButton(
+                onClick = onExportProjectionTrace,
+                modifier = Modifier.testTag("btn_export_projection_trace"),
+            ) {
+                Text("Export Projection Trace (.txt)")
+            }
+        }
+
         CockpitCard(
             title = "Advanced Protocol Settings",
-            subtitle = "Experimental RTX 300 parameters (defaults match validated baseline)",
+            subtitle = "DashNav compat defaults (0x7C 87 IDR FU-A, 9 fps, 550 kbps, staggered warmup)",
             badge = {
                 OutlinedButton(onClick = { showAdvanced = !showAdvanced }) {
                     Text(if (showAdvanced) "Hide" else "Show")
@@ -292,6 +342,65 @@ fun ProjectionContent(
         ) {
             if (showAdvanced) {
                 val cfg = state.advancedConfig
+                Text("Projection Profile:", style = MaterialTheme.typography.bodySmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ProjectionProfile.entries.forEach { profile ->
+                        FilterChip(
+                            selected = cfg.projectionProfile == profile,
+                            onClick = {
+                                onUpdateAdvanced { prev ->
+                                    if (profile == ProjectionProfile.DASHNAV_COMPAT) {
+                                        prev.copy(
+                                            projectionProfile = ProjectionProfile.DASHNAV_COMPAT,
+                                            fps = RtxConstants.DEFAULT_HUD_FPS,
+                                            bitrate = RtxConstants.VIDEO_BITRATE,
+                                            iFrameIntervalSec = 3,
+                                            keyFrameFuType = RtpKeyFrameFuType.DASHNAV_COMPAT_NAL7,
+                                            heartbeatFlagMode = HeartbeatProjectionFlagMode.AUTO_WHEN_STREAMING,
+                                            sendSpsPpsBeforeIdr = true,
+                                        )
+                                    } else {
+                                        prev.copy(projectionProfile = ProjectionProfile.EXPERIMENTAL_TANA)
+                                    }
+                                }
+                            },
+                            label = { Text(profile.name) },
+                        )
+                    }
+                }
+
+                Text("Keyframe FU-A Indicator (Byte[13]):", style = MaterialTheme.typography.bodySmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RtpKeyFrameFuType.entries.forEach { fuType ->
+                        FilterChip(
+                            selected = cfg.keyFrameFuType == fuType,
+                            onClick = {
+                                onUpdateAdvanced { prev ->
+                                    prev.copy(
+                                        keyFrameFuType = fuType,
+                                        projectionProfile = if (fuType == RtpKeyFrameFuType.DASHNAV_COMPAT_NAL7) prev.projectionProfile else ProjectionProfile.EXPERIMENTAL_TANA,
+                                    )
+                                }
+                            },
+                            label = { Text(fuType.name) },
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-start projection when TCP ready", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Switch(
+                        checked = cfg.autoStartProjectionOnTcpReady,
+                        onCheckedChange = { checked -> onUpdateAdvanced { it.copy(autoStartProjectionOnTcpReady = checked) } },
+                    )
+                }
+
                 Text("Target FPS: ${cfg.normalizedFps()}", style = MaterialTheme.typography.bodySmall)
                 Slider(
                     value = cfg.normalizedFps().toFloat(),

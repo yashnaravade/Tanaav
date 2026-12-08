@@ -1,10 +1,17 @@
 package com.tanaav.cockpit.clusterlink
 
 import android.app.Application
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.media.projection.MediaProjection
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import com.tanaav.cockpit.service.ClusterStreamService
 import com.tanaav.cockpit.ui.TestHudRenderer
@@ -26,9 +33,13 @@ import com.tanaav.protocol.NavBleSnapshot
 import com.tanaav.protocol.OverallProjectionState
 import com.tanaav.protocol.PacketObservation
 import com.tanaav.protocol.ProjectionAdvancedConfig
+import com.tanaav.protocol.ProjectionFailureClassifier
+import com.tanaav.protocol.ProjectionFailureCondition
+import com.tanaav.protocol.ProjectionProfile
 import com.tanaav.protocol.ProjectionSourceMode
 import com.tanaav.protocol.ProjectionStage
 import com.tanaav.protocol.ProjectionStateMachine
+import com.tanaav.protocol.ProjectionTraceState
 import com.tanaav.protocol.ProjectionVerifiedState
 import com.tanaav.protocol.RawFrameBleEvent
 import com.tanaav.protocol.ReconnectBackoff
@@ -118,6 +129,8 @@ data class ClusterUiState(
     val mediaProjectionAuthorized: Boolean = false,
     val fps: Int = RtxConstants.DEFAULT_HUD_FPS,
     val streamStats: StreamStats = StreamStats(),
+    val projectionTrace: ProjectionTraceState = ProjectionTraceState(),
+    val tcpFlagHistory: List<String> = emptyList(),
     val hudRendererAvailable: Boolean = false,
     val hudRendererActive: Boolean = false,
     val captureEnabled: Boolean = false,
@@ -169,6 +182,12 @@ class ClusterLinkRepository(private val context: Application) {
     private val store = BleBondStore(context)
     private val testHudRenderer = TestHudRenderer()
     private val independentHudRenderer = IndependentTelemetryHudRenderer()
+    private val buildVersionName: String = runCatching {
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        "${info.versionName ?: "1.0"} (${info.longVersionCode})"
+    }.getOrDefault("1.0")
+
     private val ble = ClusterBleLink(
         context = context,
         bondStore = store,
@@ -183,6 +202,7 @@ class ClusterLinkRepository(private val context: Application) {
         diagnostics = diagnostics,
         sessionIdProvider = { ble.activeSessionId ?: "none" },
         onHeartbeatLost = ::onHeartbeatLost,
+        onFlagTransition = ::onTcpFlagTransition,
     )
     private val logBuffer = ArrayDeque<String>()
     private val packetWindows = mutableMapOf<String, PacketWindow>()
@@ -198,17 +218,45 @@ class ClusterLinkRepository(private val context: Application) {
     @Volatile private var activeMediaProjectionDpi: Int = 160
     @Volatile private var tcpNetwork: android.net.Network? = null
     @Volatile private var manualDisconnectRequested = true
+    @Volatile private var screenReceiverRegistered = false
     private var connectJob: Job? = null
     private var teardownJob: Job? = null
     private var reconnectJob: Job? = null
     private var streamStatsJob: Job? = null
+    private var streamTraceJob: Job? = null
+    private var traceFailureMonitorJob: Job? = null
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val locked = isScreenLocked()
+            when (action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    addLog("POWER screen OFF / locked (streamerRunning=${hud?.isRunning() == true})")
+                    val currentTrace = _state.value.projectionTrace
+                    _state.value = _state.value.copy(
+                        projectionTrace = currentTrace.copy(
+                            screenLockedSeenDuringStream = currentTrace.screenLockedSeenDuringStream || (hud?.isRunning() == true),
+                        ),
+                    )
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    addLog("POWER screen ON / locked=$locked (streamerRunning=${hud?.isRunning() == true})")
+                    hud?.notifyDirty()
+                }
+            }
+        }
+    }
 
     private fun loadInitialUiState(): ClusterUiState {
         val advanced = ProjectionAdvancedConfig(
+            projectionProfile = store.projectionProfile,
             fps = store.preferredFps,
             bitrate = store.preferredBitrate,
             iFrameIntervalSec = store.preferredIFrameIntervalSec,
             heartbeatFlagMode = store.heartbeatFlagMode,
+            keyFrameFuType = store.keyFrameFuType,
+            autoStartProjectionOnTcpReady = store.autoStartProjectionOnTcpReady,
             sendSpsPpsBeforeIdr = store.sendSpsPpsBeforeIdr,
             triggerSoftApBeforeWifi = store.triggerSoftApBeforeWifi,
             forceFreshWifiPassword = store.forceFreshWifiPassword,
@@ -224,10 +272,16 @@ class ClusterLinkRepository(private val context: Application) {
             advancedConfig = advanced,
             fps = advanced.normalizedFps(),
             captureRetentionMinutes = store.captureRetentionMinutes,
+            projectionTrace = ProjectionTraceState(
+                buildVersion = buildVersionName,
+                projectionProfile = advanced.projectionProfile,
+                sourceMode = store.preferredProjectionSource,
+            ),
         )
     }
 
     fun initialize() {
+        registerScreenStateReceiverIfNeeded()
         scope.launch {
             ble.events.collect(::handleBleEvent)
         }
@@ -324,6 +378,46 @@ class ClusterLinkRepository(private val context: Application) {
         }
     }
 
+    private fun registerScreenStateReceiverIfNeeded() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+    }
+
+    private fun isScreenLocked(): Boolean {
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val interactive = power?.isInteractive ?: true
+        val locked = keyguard?.isKeyguardLocked ?: false
+        return !interactive || locked
+    }
+
+    private fun onTcpFlagTransition(transition: String) {
+        val flagToken = transition.substringAfter("->", transition)
+        val updatedHistory = (_state.value.tcpFlagHistory + transition).takeLast(12)
+        val updatedTrace = _state.value.projectionTrace.copy(
+            currentTcpFlagHex = flagToken,
+            tcpFlagTransitions = updatedHistory,
+        )
+        _state.value = _state.value.copy(
+            tcpFlagHistory = updatedHistory,
+            projectionTrace = updatedTrace,
+        )
+        hud?.recordTcpFlagChange(flagToken)
+    }
+
     fun setWifiHudEnabled(enabled: Boolean) {
         store.autoConnectWifi = enabled
         _state.value = _state.value.copy(wifiHudEnabled = enabled)
@@ -362,11 +456,21 @@ class ClusterLinkRepository(private val context: Application) {
 
     fun setProjectionSourceMode(mode: ProjectionSourceMode) {
         store.preferredProjectionSource = mode
-        _state.value = _state.value.copy(projectionSourceMode = mode)
+        _state.value = _state.value.copy(
+            projectionSourceMode = mode,
+            projectionTrace = _state.value.projectionTrace.copy(sourceMode = mode),
+        )
+        hud?.setSourceMode(mode)
         if (_state.value.hudRendererActive) {
             when (mode) {
-                ProjectionSourceMode.TEST_PATTERN -> hud?.updateCanvasRenderer(createTestPatternRenderer())
-                ProjectionSourceMode.INDEPENDENT_HUD -> hud?.updateCanvasRenderer(createIndependentHudRenderer())
+                ProjectionSourceMode.TEST_PATTERN -> {
+                    hud?.updateCanvasRenderer(createTestPatternRenderer())
+                    hud?.requestSyncFrame()
+                }
+                ProjectionSourceMode.INDEPENDENT_HUD -> {
+                    hud?.updateCanvasRenderer(createIndependentHudRenderer())
+                    hud?.requestSyncFrame()
+                }
                 ProjectionSourceMode.SCREEN_MIRROR -> addLog("Switch to Screen Mirror requires explicit MediaProjection start")
             }
         }
@@ -374,16 +478,20 @@ class ClusterLinkRepository(private val context: Application) {
 
     fun updateAdvancedConfig(transform: (ProjectionAdvancedConfig) -> ProjectionAdvancedConfig) {
         val updated = transform(_state.value.advancedConfig)
+        store.projectionProfile = updated.projectionProfile
         store.preferredFps = updated.normalizedFps()
         store.preferredBitrate = updated.normalizedBitrate()
         store.preferredIFrameIntervalSec = updated.normalizedIFrameIntervalSec()
         store.heartbeatFlagMode = updated.heartbeatFlagMode
+        store.keyFrameFuType = updated.keyFrameFuType
+        store.autoStartProjectionOnTcpReady = updated.autoStartProjectionOnTcpReady
         store.sendSpsPpsBeforeIdr = updated.sendSpsPpsBeforeIdr
         store.triggerSoftApBeforeWifi = updated.triggerSoftApBeforeWifi
         store.forceFreshWifiPassword = updated.forceFreshWifiPassword
         _state.value = _state.value.copy(
             advancedConfig = updated,
             fps = updated.normalizedFps(),
+            projectionTrace = _state.value.projectionTrace.copy(projectionProfile = updated.projectionProfile),
         )
         syncHeartbeatProjectionFlag(streamingActive = _state.value.hudRendererActive)
     }
@@ -391,18 +499,16 @@ class ClusterLinkRepository(private val context: Application) {
     fun setFps(fps: Int) {
         val clamped = fps.coerceIn(RtxConstants.MIN_HUD_FPS, 15)
         updateAdvancedConfig { it.copy(fps = clamped) }
-        val renderer = hudRenderer
-        if (_state.value.hudRendererActive && renderer != null) {
-            stopHudRendererInternal(preserveRenderer = true)
-            startHudRenderer(renderer)
-        } else {
-            hud?.setFps(clamped)
-        }
+        hud?.setFps(clamped)
     }
 
     fun updateNavigationPreview(snapshot: NavBleSnapshot) {
         _state.value = _state.value.copy(navSnapshot = snapshot)
+        // Match DashNav tm.u() / mv.invoke(): push BLE nav frame, update TCP projection flag, and request IDR sync frame.
         ble.pushNav(snapshot)
+        syncHeartbeatProjectionFlag(streamingActive = _state.value.hudRendererActive)
+        hud?.requestSyncFrame()
+        hud?.notifyDirty()
     }
 
     suspend fun connect(forceRescan: Boolean = false) {
@@ -543,9 +649,13 @@ class ClusterLinkRepository(private val context: Application) {
         addLog("WIFI connected SSID='$ssid' localIPv4=${ipv4 ?: "<unavailable>"}")
         setPhase(LinkPhase.WIFI_CONNECTED)
 
+        // DashNav rm.smali orchestration sequence:
+        // 1) tcp.start() -> projectionActive = null (22B baseline heartbeats)
+        // 2) await TCP ready + 1000ms dwell
+        // 3) setProjectionActive(...) (27B flagged heartbeats)
+        // 4) 2000ms dwell before starting RtxVideoStreamer + requestSyncFrame()
         updateSubsystems { it.copy(tcp = TcpSubsystemState.WAITING_HEARTBEAT) }
         tcp.start(network, ipv4)
-        syncHeartbeatProjectionFlag(streamingActive = false)
         val tcpReadiness = tcp.awaitReady()
         ensureOperationCurrent(generation)
         if (!tcpReadiness.isReady) throw IllegalStateException("TCP links did not become ready")
@@ -553,6 +663,25 @@ class ClusterLinkRepository(private val context: Application) {
         setPhase(LinkPhase.TCP_READY)
 
         ensureStreamerCreatedLocked(network)
+
+        val cfg = _state.value.advancedConfig
+        if (cfg.projectionProfile == ProjectionProfile.DASHNAV_COMPAT) {
+            addLog("ORCHESTRATION [DASHNAV_COMPAT]: 1000ms baseline heartbeat dwell before setting TCP projection flag")
+            delay(1_000L)
+            ensureOperationCurrent(generation)
+            val willAutoStart = cfg.autoStartProjectionOnTcpReady &&
+                _state.value.projectionSourceMode != ProjectionSourceMode.SCREEN_MIRROR
+            syncHeartbeatProjectionFlag(streamingActive = willAutoStart)
+            if (willAutoStart) {
+                addLog("ORCHESTRATION [DASHNAV_COMPAT]: 2000ms flagged heartbeat dwell before starting video streamer + IDR sync")
+                delay(2_000L)
+                ensureOperationCurrent(generation)
+                startSelectedProjection()
+                hud?.requestSyncFrame()
+            }
+        } else {
+            syncHeartbeatProjectionFlag(streamingActive = false)
+        }
     }
 
     private fun ensureStreamerCreatedLocked(network: android.net.Network): HudVideoStreamer {
@@ -561,11 +690,13 @@ class ClusterLinkRepository(private val context: Application) {
         val created = HudVideoStreamer(
             network = network,
             fps = _state.value.fps,
+            buildVersionName = buildVersionName,
             onDiagnostic = ::addLog,
             diagnostics = diagnostics,
             sessionIdProvider = { ble.activeSessionId ?: "none" },
             onSignal = ::handleHudSignal,
             advancedConfigProvider = { _state.value.advancedConfig },
+            isScreenLockedProvider = ::isScreenLocked,
         )
         hud = created
         _state.value = _state.value.copy(hudRendererAvailable = true)
@@ -590,12 +721,12 @@ class ClusterLinkRepository(private val context: Application) {
 
     fun startTestPatternProjection(): Boolean {
         setProjectionSourceMode(ProjectionSourceMode.TEST_PATTERN)
-        return startHudRenderer(createTestPatternRenderer())
+        return startHudRenderer(createTestPatternRenderer(), ProjectionSourceMode.TEST_PATTERN)
     }
 
     fun startIndependentHudProjection(): Boolean {
         setProjectionSourceMode(ProjectionSourceMode.INDEPENDENT_HUD)
-        return startHudRenderer(createIndependentHudRenderer())
+        return startHudRenderer(createIndependentHudRenderer(), ProjectionSourceMode.INDEPENDENT_HUD)
     }
 
     fun retryProjection(): Boolean {
@@ -647,7 +778,7 @@ class ClusterLinkRepository(private val context: Application) {
         return try {
             streamer.startMediaProjection(mediaProjection, densityDpi)
             _state.value = _state.value.copy(hudRendererAvailable = true, hudRendererActive = true)
-            observeStreamerStats(streamer)
+            observeStreamer(streamer)
             true
         } catch (error: Exception) {
             handleProjectionStartupFailure(error)
@@ -697,7 +828,10 @@ class ClusterLinkRepository(private val context: Application) {
         return tcpNetwork != null && snap.wifiConnected && snap.tcpReadiness.isReady
     }
 
-    fun startHudRenderer(renderer: (Canvas, Long) -> Unit): Boolean {
+    fun startHudRenderer(
+        renderer: (Canvas, Long) -> Unit,
+        mode: ProjectionSourceMode = _state.value.projectionSourceMode,
+    ): Boolean {
         val net = tcpNetwork
         if (net == null || !_state.value.wifiConnected || !_state.value.tcpReadiness.isReady) {
             addLog("HUD renderer unavailable: active cluster Wi-Fi or ready TCP link missing")
@@ -706,7 +840,9 @@ class ClusterLinkRepository(private val context: Application) {
         }
         val streamer = ensureStreamerCreatedLocked(net)
         if (_state.value.hudRendererActive && streamer.isRunning()) {
+            streamer.setSourceMode(mode)
             streamer.updateCanvasRenderer(renderer)
+            streamer.requestSyncFrame()
             hudRenderer = renderer
             return true
         }
@@ -728,9 +864,10 @@ class ClusterLinkRepository(private val context: Application) {
             setPhase(LinkPhase.ENCODER_STARTING)
         }
         return try {
-            streamer.start(renderer)
+            streamer.start(renderer, mode)
+            streamer.requestSyncFrame()
             _state.value = _state.value.copy(hudRendererAvailable = true, hudRendererActive = true)
-            observeStreamerStats(streamer)
+            observeStreamer(streamer)
             true
         } catch (error: Exception) {
             handleProjectionStartupFailure(error)
@@ -738,17 +875,49 @@ class ClusterLinkRepository(private val context: Application) {
         }
     }
 
-    private fun observeStreamerStats(streamer: HudVideoStreamer) {
+    private fun observeStreamer(streamer: HudVideoStreamer) {
         streamStatsJob?.cancel()
+        streamTraceJob?.cancel()
+        traceFailureMonitorJob?.cancel()
         streamStatsJob = scope.launch {
             streamer.stats.collect { stats ->
                 _state.value = _state.value.copy(streamStats = stats)
+            }
+        }
+        streamTraceJob = scope.launch {
+            streamer.trace.collect { trace ->
+                val elapsed = trace.startedAtMs?.let { SystemClock.elapsedRealtime() - it } ?: 0L
+                val classified = ProjectionFailureClassifier.classify(trace, _state.value.subsystems, elapsed)
+                _state.value = _state.value.copy(
+                    projectionTrace = trace.copy(
+                        currentTcpFlagHex = _state.value.projectionTrace.currentTcpFlagHex,
+                        tcpFlagTransitions = _state.value.tcpFlagHistory,
+                        failureCondition = classified,
+                    ),
+                )
+            }
+        }
+        traceFailureMonitorJob = scope.launch {
+            while (streamer.isRunning()) {
+                delay(1_000L)
+                val trace = _state.value.projectionTrace
+                val elapsed = trace.startedAtMs?.let { SystemClock.elapsedRealtime() - it } ?: 0L
+                val classified = ProjectionFailureClassifier.classify(trace, _state.value.subsystems, elapsed)
+                if (classified != trace.failureCondition) {
+                    _state.value = _state.value.copy(
+                        projectionTrace = trace.copy(failureCondition = classified),
+                    )
+                    if (classified != ProjectionFailureCondition.NONE) {
+                        addLog("PROJECTION DIAGNOSIS [${classified.name}]: ${classified.userMessage}")
+                    }
+                }
             }
         }
     }
 
     private fun handleProjectionStartupFailure(error: Exception) {
         Log.e("TanaavRepo", "HUD encoder/socket start failed (preserving BLE/Wi-Fi/TCP)", error)
+        val capturedTrace = hud?.trace?.value
         hud?.stop()
         hud = null
         hudRenderer = null
@@ -759,6 +928,10 @@ class ClusterLinkRepository(private val context: Application) {
         _state.value = _state.value.copy(
             hudRendererAvailable = isProjectionLinkReady(),
             hudRendererActive = false,
+            projectionTrace = (capturedTrace ?: _state.value.projectionTrace).copy(
+                lastExceptionTrace = error.stackTraceToString().take(1500),
+                failureCondition = ProjectionFailureCondition.UDP_TRANSMISSION_FAILED,
+            ),
         )
         updateSubsystems {
             it.copy(
@@ -771,7 +944,6 @@ class ClusterLinkRepository(private val context: Application) {
                 projectionErrorDetail = detail,
             )
         }
-        // Keep transport state at TCP_READY when Wi-Fi + TCP are still up so Retry Projection stays unlocked!
         if (isProjectionLinkReady()) {
             projectionState.forceBackToTcpReadyForRetry()
             _state.value = _state.value.copy(phase = LinkPhase.TCP_READY)
@@ -785,6 +957,8 @@ class ClusterLinkRepository(private val context: Application) {
     private fun stopHudRendererInternal(preserveRenderer: Boolean) {
         hud?.stop()
         hud = null
+        streamTraceJob?.cancel()
+        traceFailureMonitorJob?.cancel()
         clearMediaProjectionSession()
         if (!preserveRenderer) hudRenderer = null
         syncHeartbeatProjectionFlag(streamingActive = false)
@@ -848,12 +1022,22 @@ class ClusterLinkRepository(private val context: Application) {
 
     fun markProjectionNotVisible(reason: String = "Operator reported TFT did not show video") {
         updateSubsystems { it.copy(projectionVerified = ProjectionVerifiedState.OPERATOR_REJECTED) }
-        addLog("OPERATOR REJECTED TFT projection: $reason")
+        val updatedDiagnosis = ProjectionFailureClassifier.classify(
+            _state.value.projectionTrace,
+            _state.value.subsystems,
+            elapsedSinceStartMs = 5_000L,
+        )
+        _state.value = _state.value.copy(
+            projectionTrace = _state.value.projectionTrace.copy(failureCondition = updatedDiagnosis),
+        )
+        addLog("OPERATOR REJECTED TFT projection: $reason (diagnosis=${updatedDiagnosis.name})")
     }
 
     private fun syncHeartbeatProjectionFlag(streamingActive: Boolean) {
+        val navigating = _state.value.navSnapshot.isNavigating
         val flag: Boolean? = when (_state.value.advancedConfig.heartbeatFlagMode) {
-            HeartbeatProjectionFlagMode.AUTO_WHEN_STREAMING -> if (streamingActive) true else false
+            HeartbeatProjectionFlagMode.AUTO_WHEN_STREAMING -> streamingActive || navigating
+            HeartbeatProjectionFlagMode.DASHNAV_NAV_ONLY -> navigating
             HeartbeatProjectionFlagMode.OMIT_NULL -> null
             HeartbeatProjectionFlagMode.ALWAYS_TRUE -> true
             HeartbeatProjectionFlagMode.ALWAYS_FALSE -> false
@@ -869,6 +1053,10 @@ class ClusterLinkRepository(private val context: Application) {
         reconnectJob = null
         streamStatsJob?.cancel()
         streamStatsJob = null
+        streamTraceJob?.cancel()
+        streamTraceJob = null
+        traceFailureMonitorJob?.cancel()
+        traceFailureMonitorJob = null
         setPhase(LinkPhase.DISCONNECTING)
         hud?.stop()
         hud = null
@@ -890,11 +1078,13 @@ class ClusterLinkRepository(private val context: Application) {
             streamStats = StreamStats(),
             hudRendererAvailable = false,
             hudRendererActive = false,
+            tcpFlagHistory = emptyList(),
             subsystems = SubsystemSnapshot(),
         )
         val priorTeardown = teardownJob
         teardownJob = teardownScope.launch {
             priorTeardown?.join()
+            tcp.sendProjectionStopNow(networkToStop, skipNetworkPackets = networkToStop == null)
             tcp.stop(networkToStop)
             wifi.disconnect()
             wifi.restoreSavedWifiState()
@@ -952,6 +1142,35 @@ class ClusterLinkRepository(private val context: Application) {
 
     fun diagnosticRecordsSnapshot(): List<ProtocolDiagnosticRecord> = diagnostics.snapshot()
 
+    fun exportProjectionTraceAsText(): String {
+        val projLogs = synchronized(logBuffer) {
+            logBuffer.filter { line ->
+                line.contains("VIDEO", ignoreCase = true) ||
+                    line.contains("UDP", ignoreCase = true) ||
+                    line.contains("TCP", ignoreCase = true) ||
+                    line.contains("ORCHESTRATION", ignoreCase = true) ||
+                    line.contains("PROJECTION", ignoreCase = true) ||
+                    line.contains("HUD", ignoreCase = true) ||
+                    line.contains("POWER", ignoreCase = true) ||
+                    line.contains("OPERATOR", ignoreCase = true)
+            }
+        }
+        return ProjectionTraceExporter.formatTextReport(
+            trace = _state.value.projectionTrace,
+            subsystems = _state.value.subsystems,
+            recentProjectionLogs = projLogs,
+        )
+    }
+
+    fun exportProjectionTrace(uri: Uri) {
+        val output = context.contentResolver.openOutputStream(uri)
+            ?: throw IOException("Unable to open destination for projection trace export")
+        output.use { stream ->
+            stream.write(exportProjectionTraceAsText().toByteArray(Charsets.UTF_8))
+            stream.flush()
+        }
+    }
+
     fun exportDiagnosticCaptureAsText(): String {
         val out = java.io.ByteArrayOutputStream()
         diagnostics.export(out)
@@ -1006,6 +1225,10 @@ class ClusterLinkRepository(private val context: Application) {
     }
 
     fun shutdown() {
+        if (screenReceiverRegistered) {
+            runCatching { context.unregisterReceiver(screenStateReceiver) }
+            screenReceiverRegistered = false
+        }
         disconnect()
         scope.cancel()
     }
@@ -1064,6 +1287,10 @@ class ClusterLinkRepository(private val context: Application) {
             }
             is WifiPasswordEvent -> Unit
             else -> Unit
+        }
+        // Wake HUD renderer immediately on telemetry changes just like DashNav notifyTelemetryDirty().
+        if (event !is UnknownFrameEvent) {
+            hud?.notifyDirty()
         }
     }
 
@@ -1153,14 +1380,20 @@ class ClusterLinkRepository(private val context: Application) {
             HudStreamSignalType.ERROR -> {
                 val detail = signal.detail ?: "unknown"
                 addLog("VIDEO stream error: $detail (preserving BLE/Wi-Fi/TCP links)")
+                val capturedTrace = hud?.trace?.value
                 hud?.stop()
                 hud = null
+                streamTraceJob?.cancel()
+                traceFailureMonitorJob?.cancel()
                 clearMediaProjectionSession()
                 hudRenderer = null
                 syncHeartbeatProjectionFlag(streamingActive = false)
                 _state.value = _state.value.copy(
                     hudRendererAvailable = isProjectionLinkReady(),
                     hudRendererActive = false,
+                    projectionTrace = (capturedTrace ?: _state.value.projectionTrace).copy(
+                        failureCondition = ProjectionFailureCondition.UDP_TRANSMISSION_FAILED,
+                    ),
                 )
                 updateSubsystems {
                     it.copy(
@@ -1193,6 +1426,8 @@ class ClusterLinkRepository(private val context: Application) {
             setPhase(LinkPhase.ERROR)
             hud?.stop()
             hud = null
+            streamTraceJob?.cancel()
+            traceFailureMonitorJob?.cancel()
             clearMediaProjectionSession()
             hudRenderer = null
             teardownScope.launch { tcp.stop(null) }
@@ -1221,6 +1456,8 @@ class ClusterLinkRepository(private val context: Application) {
             setPhase(LinkPhase.ERROR)
             hud?.stop()
             hud = null
+            streamTraceJob?.cancel()
+            traceFailureMonitorJob?.cancel()
             clearMediaProjectionSession()
             hudRenderer = null
             val netToStop = tcpNetwork
@@ -1295,6 +1532,10 @@ class ClusterLinkRepository(private val context: Application) {
     private suspend fun teardownForReconnect() {
         streamStatsJob?.cancel()
         streamStatsJob = null
+        streamTraceJob?.cancel()
+        streamTraceJob = null
+        traceFailureMonitorJob?.cancel()
+        traceFailureMonitorJob = null
         hud?.stop()
         hud = null
         clearMediaProjectionSession()
@@ -1329,6 +1570,10 @@ class ClusterLinkRepository(private val context: Application) {
     private suspend fun cleanupAfterConnectFailure() {
         streamStatsJob?.cancel()
         streamStatsJob = null
+        streamTraceJob?.cancel()
+        streamTraceJob = null
+        traceFailureMonitorJob?.cancel()
+        traceFailureMonitorJob = null
         hud?.stop()
         hud = null
         clearMediaProjectionSession()

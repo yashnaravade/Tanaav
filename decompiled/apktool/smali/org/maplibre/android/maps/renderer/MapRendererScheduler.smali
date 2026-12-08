@@ -1,0 +1,14 @@
+.class public interface abstract Lorg/maplibre/android/maps/renderer/MapRendererScheduler;
+.super Ljava/lang/Object;
+.source "SourceFile"
+
+
+# virtual methods
+.method public abstract queueEvent(Ljava/lang/Runnable;)V
+.end method
+
+.method public abstract requestRender()V
+.end method
+
+.method public abstract waitForEmpty()V
+.end method

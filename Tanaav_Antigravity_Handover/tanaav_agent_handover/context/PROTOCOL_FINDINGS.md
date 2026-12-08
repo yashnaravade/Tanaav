@@ -74,21 +74,21 @@ Reported official TCP rolling layout: `5A5A | length BE16 | signal count BE16 | 
 * **Wi-Fi / UDP root causes fixed in code (Phase 2A)**: `ClusterWifiLink` aligned `NetworkRequest` with DashNav (removed spurious `NET_CAPABILITY_TRUSTED` removal), added `RtxWifiCredentialDecoder` (`0x00`/`0xFF`/whitespace trimming + WPA validation) and `triggerClusterWifiRadio()` (`0x7E`) warmup; `HudVideoStreamer` / `UdpSocketConfigurator` eliminated `DatagramSocket()` + `.bind()` double-bind (`SocketException: already bound`) using unbound `DatagramSocket(null as SocketAddress?)`.
 * **0x5ACD / GATT `status=19` forensics**: Fixed Phase 1 regex `[ -]` over-redaction in `ProtocolDiagnosticsRecorder` that masked `5A CD 03 00 00 00 ...` as `**-**-**-**-**-**`, added `DisconnectForensics` tracking `0x5ACD` delta-to-disconnect, and fixed TX clear-frame check (`clearTx[0] == 0x5b`) in `ClusterBleLink`.
 
-| Item | Official static finding | Earlier Tanaav |
-|---|---|---|
-| RTP header | 12 bytes, 80 60, BE16 seq, BE32 timestamp, BE32 SSRC | same general format |
-| Chunking | 1024 bytes, cached SPS/PPS before IDR | compare implementation |
-| IDR FU headers | 7C 87 / 7C 07 / 7C 47 | 7C 85 / 7C 05 / 7C 45 |
-| Non-IDR headers | 5C 81 / 5C 01 / 5C 41 | match reported |
-| SSRC | fixed 100065 | random |
-| Timestamp | wall clock | elapsed clock |
-| Resolution | dynamic 416x320 candidate or 320x240 fallback | 416x320 |
-| Bitrate | 500 kbps | 550 kbps |
-| FPS | 15 | 4 to 9 |
-| I-frame interval | 1 second (2 on Google devices) | 3 seconds |
-| ACK | port 5001, four-byte sequence correlation | formerly counted any datagram |
+**Phase 2B DashNav Alignment & On-Device `RMX5061` MediaCodec Verification**:
+* Cross-referencing DashNav (`decompiled/jadx/sources/com/rtxon/cockpit/protocol/RtxRtpFramer.java`, `RtxVideoStreamer.java`/`.smali`, `RtxTcpClients.java`, `rm.smali`, `tm.java`, `mv.java`) and Official TVS Connect 8.14.3 (`H264Parser.java`) confirmed **three projection-blocking differences** fixed in Phase 2B:
+  1. Keyframe FU-A indicator bytes `[12..13]`: both DashNav and TVS Connect emit **`0x7C 0x87 / 0x07 / 0x47`** (`nalType = 7`, reconstructing `0x67` SPS start before stripped SPS bytes + `00 00 00 01 <PPS>` + `00 00 00 01 <IDR>`), whereas Tanaav previously emitted `0x7C 0x85`.
+  2. Single-chunk FU-A flags (`payload <= 1024B`, observed directly on `RMX5061` `c2.mtk.avc.encoder` producing a `741B` IDR and `66..835B` P-frames): both DashNav and TVS Connect use `if (chunkIndex == 0) 0x80 else if ... 0x40`, emitting `0x7C 0x87` and `0x5C 0x81`, whereas Tanaav previously OR'd `0x80 | 0x40` (`0x7C 0xC7` / `0x5C 0xC1`). Fixed in `RtxRtpFramer.kt`.
+  3. Staggered warmup & MediaCodec pacing: `ClusterTcpLink` now starts at `projectionActive = null` (22B) -> `1000ms` -> flag -> `2000ms` -> `HudVideoStreamer.start()` + `requestSyncFrame()`, with `sendProjectionStopNow()` on teardown, thread priority `-8`, `0`-based `ptsUs`, `inFlightFrames < 2`, `MIN_DRAIN_GAP_MS = 16`, `(999+fps)/fps` period, `frameWakeLock` dirty-wake, monotonic `tsMs`, direct CSD pass-through, 5-error drain retry, and silent ACK error resilience.
 
-These differences are conformance questions, not an instruction to copy constants. JADX verification of official `H264Parser.java` confirmed IDR FU headers `{124, -121}` / `{124, 7}` / `{124, 71}` (`7C 87 / 7C 07 / 7C 47`), fixed SSRC `100065L`, epoch-ms timestamp, an apparent retry bug comparing epoch-ms timestamp against `maxRetries = 5` in `retryUnacknowledgedPackets`, and `ByteBuffer.wrap(data).getInt()` on the first 4 bytes of UDP ACKs. Phase 1 audit confirmed and fixed `HudVideoStreamer` stop/release guards, `COLOR_FormatYUV420Flexible` input handling, sequence-correlated ACKs, periodic `VIDEO` `stream stats` diagnostics, and projection readiness gates (`SessionAndProjectionTest`, 7 tests passed). Live wire acceptance on the RTX 300 TFT remains untested.
+| Item | DashNav & Official Verified | Tanaav Phase 2B (`DASHNAV_COMPAT`) |
+|---|---|---|
+| RTP header | 12 bytes, `80 60` (`M=0, PT=96`), BE16 seq, BE32 ts, BE32 SSRC | Exact match (`80 60`, monotonic ms `tsMs`) |
+| Chunking | `1024B` max FU-A; stripped SPS header + PPS + IDR | Exact match (CSD passed directly to `RtxRtpFramer`) |
+| IDR FU headers (incl. `chunks == 1`) | **`7C 87 / 7C 07 / 7C 47`** (`nalType=7`) | **`7C 87 / 7C 07 / 7C 47`** (default) |
+| Non-IDR FU headers (incl. `chunks == 1`) | **`5C 81 / 5C 01 / 5C 41`** | **`5C 81 / 5C 01 / 5C 41`** |
+| Resolution / Bitrate / FPS / I-frame | `416x320`, `550 kbps`, `9 fps`, `I=3s` (DashNav) | `416x320`, `550 kbps`, `9 fps`, `I=3s` |
+| TCP warmup sequence | `null` (22B) -> `1s` -> `0x55/0xAA` (27B) -> `2s` -> `start()` + `requestSyncFrame()` | Exact match |
+| ACK listener | Port `5001`, sequence correlation, resilient to silent timeout | Exact match + trace capture |
 
 ## Phone integrations
 
