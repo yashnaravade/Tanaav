@@ -6,7 +6,7 @@ import org.junit.Test
 class ProjectionTraceAndClassifierTest {
     private fun activeSubsystems(
         udpTx: UdpTxSubsystemState = UdpTxSubsystemState.TRANSMITTING,
-        overall: OverallProjectionState = OverallProjectionState.STREAMING,
+        overall: OverallProjectionState = OverallProjectionState.TRANSMITTING_UNCONFIRMED,
         verified: ProjectionVerifiedState = ProjectionVerifiedState.UNVERIFIED,
     ): SubsystemSnapshot = SubsystemSnapshot(
         ble = BleSubsystemState.CONNECTED,

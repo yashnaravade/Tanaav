@@ -16,6 +16,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.tanaav.protocol.ProjectionAdvancedConfig
+import com.tanaav.protocol.ProjectionEngineType
 import com.tanaav.protocol.ProjectionSourceMode
 import com.tanaav.protocol.ProjectionTraceState
 import com.tanaav.protocol.RtxConstants
@@ -64,6 +65,14 @@ class HudVideoStreamer(
     private val network: Network,
     private var fps: Int = RtxConstants.DEFAULT_HUD_FPS,
     private val buildVersionName: String = "1.0",
+    private val networkHandleProvider: () -> Long? = { network.networkHandle },
+    private val networkInterfaceProvider: () -> String? = { null },
+    private val localIpv4Provider: () -> String? = { null },
+    private val attemptIdProvider: () -> String = { "attempt-001" },
+    private val initialBleNavProvider: () -> String? = { null },
+    private val bleNavActiveProvider: () -> Boolean = { false },
+    private val bleNavFramesCountProvider: () -> Long = { 0L },
+    private val tcpHeartbeatProvider: () -> Pair<String?, Long?> = { null to null },
     private val onDiagnostic: (String) -> Unit = {},
     private val diagnostics: ProtocolDiagnosticsRecorder = ProtocolDiagnosticsRecorder(),
     private val sessionIdProvider: () -> String = { "none" },
@@ -71,7 +80,7 @@ class HudVideoStreamer(
     private val socketFactory: UdpSocketFactory = PlatformUdpSocketFactory(),
     private val advancedConfigProvider: () -> ProjectionAdvancedConfig = { ProjectionAdvancedConfig() },
     private val isScreenLockedProvider: () -> Boolean = { false },
-) {
+) : HudProjectionEngine {
     private val sessionLock = Any()
     private val codecLock = Any()
     private val frameWakeLock = Object()
@@ -96,9 +105,13 @@ class HudVideoStreamer(
     private val idrFrames = AtomicLong(0)
     private val codecConfigCount = AtomicLong(0)
     private val packetsSent = AtomicLong(0)
+    private val packetsSubmitted = AtomicLong(0)
+    private val packetsSendFailed = AtomicLong(0)
     private val bytesSent = AtomicLong(0)
+    private val bytesSubmitted = AtomicLong(0)
     private val ackCount = AtomicLong(0)
     private val acknowledgedPackets = AtomicLong(0)
+    private val unmatchedAckCount = AtomicLong(0)
     private val lastAckSequence = AtomicInteger(-1)
     private val droppedFrames = AtomicLong(0)
     private val inFlightFrames = AtomicInteger(0)
@@ -108,23 +121,28 @@ class HudVideoStreamer(
     private val sentSequences = ConcurrentHashMap.newKeySet<Int>()
     private val sentSequenceOrder = ConcurrentLinkedQueue<Int>()
     private val _stats = MutableStateFlow(StreamStats())
-    val stats: StateFlow<StreamStats> = _stats.asStateFlow()
-    private val _trace = MutableStateFlow(ProjectionTraceState(buildVersion = buildVersionName))
-    val trace: StateFlow<ProjectionTraceState> = _trace.asStateFlow()
+    override val stats: StateFlow<StreamStats> = _stats.asStateFlow()
+    private val _trace = MutableStateFlow(
+        ProjectionTraceState(
+            buildVersion = buildVersionName,
+            projectionEngine = ProjectionEngineType.LEGACY_HUD,
+        ),
+    )
+    override val trace: StateFlow<ProjectionTraceState> = _trace.asStateFlow()
 
-    fun isRunning(): Boolean = running
+    override fun isRunning(): Boolean = running
 
-    fun setFps(value: Int) {
+    override fun setFps(value: Int) {
         fps = value.coerceIn(RtxConstants.MIN_HUD_FPS, 15)
         notifyDirty()
     }
 
-    fun setSourceMode(mode: ProjectionSourceMode) {
+    override fun setSourceMode(mode: ProjectionSourceMode) {
         sourceMode = mode
         updateTrace { it.copy(sourceMode = mode) }
     }
 
-    fun recordTcpFlagChange(flagLabel: String) {
+    override fun recordTcpFlagChange(flagLabel: String) {
         updateTrace { current ->
             current.copy(
                 currentTcpFlagHex = flagLabel,
@@ -133,19 +151,19 @@ class HudVideoStreamer(
         }
     }
 
-    fun updateCanvasRenderer(renderer: (Canvas, Long) -> Unit) {
+    override fun updateCanvasRenderer(renderer: (Canvas, Long) -> Unit) {
         activeRenderer.set(renderer)
         notifyDirty()
     }
 
-    fun notifyDirty() {
+    override fun notifyDirty() {
         synchronized(frameWakeLock) {
             dirtyWakeRequested = true
             frameWakeLock.notifyAll()
         }
     }
 
-    fun requestSyncFrame() {
+    override fun requestSyncFrame() {
         syncRequested = true
         notifyDirty()
         synchronized(codecLock) {
@@ -160,9 +178,9 @@ class HudVideoStreamer(
         }
     }
 
-    fun start(
+    override fun start(
         renderer: (Canvas, Long) -> Unit,
-        mode: ProjectionSourceMode = ProjectionSourceMode.TEST_PATTERN,
+        mode: ProjectionSourceMode,
     ) {
         synchronized(sessionLock) {
             if (running || sessionActive.get()) {
@@ -180,7 +198,7 @@ class HudVideoStreamer(
         }
     }
 
-    fun startMediaProjection(mediaProjection: MediaProjection, densityDpi: Int) {
+    override fun startMediaProjection(mediaProjection: MediaProjection, densityDpi: Int) {
         synchronized(sessionLock) {
             if (running || sessionActive.get()) {
                 stopLocked(emitStopSignal = false)
@@ -304,6 +322,7 @@ class HudVideoStreamer(
                 "iFrameInterval=$effectiveIframeInterval, profile=${config.projectionProfile.name}, fu=${config.keyFrameFuType.name}, " +
                 "mode=${if (mirrorMode) "SCREEN_MIRROR" else sourceMode.name}"
 
+        val (hbHex, hbAtMs) = tcpHeartbeatProvider()
         _stats.value = StreamStats(
             configuredFps = effectiveFps,
             encoderStarted = true,
@@ -313,10 +332,20 @@ class HudVideoStreamer(
         _trace.value = ProjectionTraceState(
             buildVersion = buildVersionName,
             projectionProfile = config.projectionProfile,
+            projectionEngine = ProjectionEngineType.LEGACY_HUD,
             sessionId = sessionIdProvider(),
+            projectionAttemptId = attemptIdProvider(),
             sourceMode = sourceMode,
             encoderName = encoderName,
             configuredFormat = encoderConfiguration,
+            networkId = networkHandleProvider(),
+            networkInterface = networkInterfaceProvider(),
+            localIpv4 = localIpv4Provider(),
+            lastTcpHeartbeatHex = hbHex,
+            lastTcpHeartbeatAtMs = hbAtMs,
+            initialBleNavState = initialBleNavProvider(),
+            bleNavActiveNow = bleNavActiveProvider(),
+            bleNavFramesSentCount = bleNavFramesCountProvider(),
             startedAtMs = startMs,
             screenLockedSeenDuringStream = isScreenLockedProvider(),
         )
@@ -376,20 +405,36 @@ class HudVideoStreamer(
                     buffer.length = buffer.data.size
                     ackSocket?.receive(buffer) ?: break
                     val receivedBytes = buffer.data.copyOfRange(buffer.offset, buffer.offset + buffer.length)
-                    val sequence = if (receivedBytes.size >= 4) ByteBuffer.wrap(receivedBytes, 0, 4).int else null
+                    val sourceEndpoint = buffer.address?.let { addr ->
+                        val p = buffer.port
+                        if (p >= 0) "${addr.hostAddress}:$p" else addr.hostAddress
+                    }
+                    val sequence = when {
+                        receivedBytes.size >= 4 -> ByteBuffer.wrap(receivedBytes, 0, 4).int
+                        receivedBytes.size == 2 -> ((receivedBytes[0].toInt() and 0xff) shl 8) or (receivedBytes[1].toInt() and 0xff)
+                        else -> null
+                    }
                     val matchedSequence = sequence?.takeIf {
                         it in 0..0xffff && sentSequences.remove(it)
                     }
+                    var ackParseErr: String? = null
                     if (matchedSequence != null) {
                         sentSequenceOrder.remove(matchedSequence)
                         acknowledgedPackets.incrementAndGet()
                         lastAckSequence.set(matchedSequence)
+                    } else {
+                        unmatchedAckCount.incrementAndGet()
+                        ackParseErr = if (sequence == null) {
+                            "short datagram len=${receivedBytes.size}"
+                        } else {
+                            "seq=0x${sequence.toString(16)} unmatched"
+                        }
                     }
                     val hex = receivedBytes.joinToString(" ") { "%02X".format(Locale.US, it.toInt() and 0xff) }
                     val newAckTotal = ackCount.incrementAndGet()
                     if (!firstAckLogged) {
                         firstAckLogged = true
-                        onDiagnostic("UDP5001 first ACK received len=${receivedBytes.size} hex=$hex matched=${matchedSequence != null}")
+                        onDiagnostic("UDP5001 first ACK received len=${receivedBytes.size} from=$sourceEndpoint hex=$hex matched=${matchedSequence != null}")
                         updateTrace {
                             it.copy(
                                 firstAckAtMs = SystemClock.elapsedRealtime(),
@@ -402,6 +447,10 @@ class HudVideoStreamer(
                         it.copy(
                             udpAckCount = newAckTotal,
                             matchedAckCount = acknowledgedPackets.get(),
+                            unmatchedAckCount = unmatchedAckCount.get(),
+                            lastAckRawHex = hex,
+                            lastAckSourceEndpoint = sourceEndpoint,
+                            lastAckParseError = ackParseErr,
                         )
                     }
                     diagnostics.recordPacket(
@@ -559,6 +608,8 @@ class HudVideoStreamer(
                                     val packet = packets[packetIndex]
                                     val sequence = ((packet.bytes[2].toInt() and 0xff) shl 8) or
                                         (packet.bytes[3].toInt() and 0xff)
+                                    val submitted = packetsSubmitted.incrementAndGet()
+                                    val subBytes = bytesSubmitted.addAndGet(packet.bytes.size.toLong())
                                     try {
                                         rememberSequence(sequence)
                                         val socket = udpSocket ?: throw IllegalStateException("Video UDP socket unavailable")
@@ -590,6 +641,7 @@ class HudVideoStreamer(
                                                 it.copy(
                                                     firstRtpHeaderHex = hdrHex,
                                                     firstRtpFuSummary = fuDesc,
+                                                    rtpSeqStart = it.rtpSeqStart ?: sequence,
                                                 )
                                             }
                                             onSignal(HudStreamSignal(HudStreamSignalType.FIRST_UDP_PACKET, sequence))
@@ -599,6 +651,10 @@ class HudVideoStreamer(
                                                 encodedFramesCount = totalEncoded,
                                                 rtpPacketsProduced = totalSent,
                                                 rtpBytesTransmitted = totalBytes,
+                                                packetsSubmittedCount = submitted,
+                                                bytesSubmittedToSocket = subBytes,
+                                                rtpSeqEnd = sequence,
+                                                lastPacketLengthBytes = packet.bytes.size,
                                             )
                                         }
                                         if (packets.size > 2 && packetIndex + 1 < packets.size) {
@@ -606,8 +662,16 @@ class HudVideoStreamer(
                                         }
                                     } catch (t: Throwable) {
                                         sentSequences.remove(sequence)
+                                        packetsSendFailed.incrementAndGet()
                                         droppedFrames.incrementAndGet()
                                         dropNextNonKey = true
+                                        updateTrace {
+                                            it.copy(
+                                                packetsSubmittedCount = submitted,
+                                                packetsSendFailedCount = packetsSendFailed.get(),
+                                                bytesSubmittedToSocket = subBytes,
+                                            )
+                                        }
                                         onDiagnostic("UDP5000 send backpressure ${t.javaClass.simpleName}: ${t.message ?: "<no message>"}")
                                     }
                                 }
@@ -815,35 +879,23 @@ class HudVideoStreamer(
                         frameIndex++
                     }
 
-                    // Match DashNav frameWakeLock wait with immediate wakeup on telemetry/nav changes.
+                    // Enforce configured target FPS cadence so dirty wakes never exceed configuredFps (e.g. 9 fps).
                     val elapsedMs = SystemClock.elapsedRealtime() - frameStartMs
-                    val remainingMs = (periodMs - elapsedMs).coerceAtLeast(2L)
-                    var wakeAlreadyRequested: Boolean
-                    synchronized(frameWakeLock) {
-                        wakeAlreadyRequested = dirtyWakeRequested
-                        if (wakeAlreadyRequested) dirtyWakeRequested = false
-                    }
-                    if (!wakeAlreadyRequested && running) {
-                        val floorSleep = (MIN_DIRTY_FRAME_INTERVAL_MS - elapsedMs).coerceAtLeast(0L)
-                        if (floorSleep > 0L) {
-                            try {
-                                Thread.sleep(floorSleep)
-                            } catch (_: InterruptedException) {
-                                break
-                            }
-                        }
-                        val waitMs = (remainingMs - floorSleep).coerceAtLeast(0L)
-                        if (waitMs > 0L && running) {
-                            synchronized(frameWakeLock) {
-                                if (!dirtyWakeRequested && running) {
-                                    try {
-                                        frameWakeLock.wait(waitMs)
-                                    } catch (_: InterruptedException) {
-                                        Thread.currentThread().interrupt()
-                                    }
+                    val remainingMs = (periodMs - elapsedMs).coerceAtLeast(0L)
+                    if (remainingMs > 0L && running) {
+                        synchronized(frameWakeLock) {
+                            val deadline = SystemClock.elapsedRealtime() + remainingMs
+                            while (running && SystemClock.elapsedRealtime() < deadline) {
+                                val waitNow = deadline - SystemClock.elapsedRealtime()
+                                if (waitNow <= 0L) break
+                                try {
+                                    frameWakeLock.wait(waitNow)
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    break
                                 }
-                                dirtyWakeRequested = false
                             }
+                            dirtyWakeRequested = false
                         }
                     }
                 }
@@ -895,7 +947,7 @@ class HudVideoStreamer(
         }
     }
 
-    fun stop() {
+    override fun stop() {
         synchronized(sessionLock) {
             stopLocked(emitStopSignal = true)
         }

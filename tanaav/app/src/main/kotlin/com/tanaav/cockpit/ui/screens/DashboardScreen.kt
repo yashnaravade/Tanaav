@@ -319,7 +319,8 @@ fun DashboardContent(
             subtitle = "Source: ${sourceLabel(state.projectionSourceMode)} • ${state.streamStats.fps}/${state.streamStats.configuredFps.coerceAtLeast(state.fps)} fps",
             badge = {
                 val projTone = when (state.subsystems.overallProjection) {
-                    OverallProjectionState.DELIVERY_ACKNOWLEDGED, OverallProjectionState.STREAMING -> PillTone.GOOD
+                    OverallProjectionState.DELIVERY_ACKNOWLEDGED -> PillTone.GOOD
+                    OverallProjectionState.TRANSMITTING_UNCONFIRMED -> PillTone.WARN
                     OverallProjectionState.INITIALIZING -> PillTone.ACCENT
                     OverallProjectionState.FAILED -> PillTone.FAIL
                     OverallProjectionState.IDLE -> PillTone.NEUTRAL

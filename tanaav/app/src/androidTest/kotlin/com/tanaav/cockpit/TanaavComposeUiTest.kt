@@ -99,7 +99,7 @@ class TanaavComposeUiTest {
                 tcp = TcpSubsystemState.READY,
                 encoder = EncoderSubsystemState.RUNNING,
                 udpTx = UdpTxSubsystemState.TRANSMITTING,
-                overallProjection = OverallProjectionState.STREAMING,
+                overallProjection = OverallProjectionState.TRANSMITTING_UNCONFIRMED,
                 projectionVerified = ProjectionVerifiedState.UNVERIFIED,
             ),
         )

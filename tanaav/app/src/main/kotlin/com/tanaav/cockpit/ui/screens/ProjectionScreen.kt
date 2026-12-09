@@ -50,6 +50,7 @@ import com.tanaav.cockpit.ui.theme.LocalTanaavColors
 import com.tanaav.protocol.HeartbeatProjectionFlagMode
 import com.tanaav.protocol.OverallProjectionState
 import com.tanaav.protocol.ProjectionAdvancedConfig
+import com.tanaav.protocol.ProjectionEngineType
 import com.tanaav.protocol.ProjectionFailureCondition
 import com.tanaav.protocol.ProjectionProfile
 import com.tanaav.protocol.ProjectionSourceMode
@@ -256,7 +257,7 @@ fun ProjectionContent(
                 Button(
                     onClick = onConfirmTftVisible,
                     enabled = state.subsystems.overallProjection in setOf(
-                        OverallProjectionState.STREAMING,
+                        OverallProjectionState.TRANSMITTING_UNCONFIRMED,
                         OverallProjectionState.DELIVERY_ACKNOWLEDGED,
                     ),
                     modifier = Modifier.testTag("btn_confirm_tft"),
@@ -313,7 +314,8 @@ fun ProjectionContent(
                     tone = if (trace.stoppedAfterScreenLock) PillTone.FAIL else PillTone.ACCENT,
                 )
             }
-            KeyValueRow("Profile / FU-A", "${trace.projectionProfile.name} / ${state.advancedConfig.keyFrameFuType.name}")
+            KeyValueRow("Profile / Engine / FU-A", "${trace.projectionProfile.name} / ${trace.projectionEngine.name} / ${state.advancedConfig.keyFrameFuType.name}")
+            KeyValueRow("Attempt / Net", "${trace.projectionAttemptId} • if=${trace.networkInterface ?: "--"} ip=${trace.localIpv4 ?: "--"}")
             KeyValueRow("Encoder / Format", "${trace.encoderName ?: "--"} • ${trace.actualOutputFormat ?: trace.configuredFormat ?: "--"}")
             KeyValueRow("UDP TX -> Remote", "${trace.localUdpEndpoint ?: "--"} -> ${trace.remoteUdpEndpoint}")
             KeyValueRow("Socket Stages", "TX=${trace.txSocketStage ?: "--"} • ACK=${trace.ackSocketStage ?: "--"}")
@@ -321,7 +323,9 @@ fun ProjectionContent(
             KeyValueRow("Frames (Rend/Enc/IDR)", "${trace.renderedFramesCount} / ${trace.encodedFramesCount} / ${trace.idrFramesCount}")
             KeyValueRow("CSD / SPS / PPS", "csd=${trace.codecConfigOutputCount} (${trace.firstCodecConfigBytes}B) • sps=${trace.spsLengthBytes}B • pps=${trace.ppsLengthBytes}B")
             KeyValueRow("First RTP Header", "${trace.firstRtpHeaderHex ?: "--"} (${trace.firstRtpFuSummary ?: "--"})")
-            KeyValueRow("First UDP ACK", trace.firstAckHex?.let { "${trace.firstAckLengthBytes}B $it" } ?: "--")
+            KeyValueRow("Packets / Fail / Seq", "sent=${trace.rtpPacketsProduced} fail=${trace.packetsSendFailedCount} seq=${trace.rtpSeqStart ?: "--"}..${trace.rtpSeqEnd ?: "--"}")
+            KeyValueRow("BLE 0x4E Nav Session", "active=${trace.bleNavActiveNow} sent=${trace.bleNavFramesSentCount} init=${trace.initialBleNavState ?: "--"}")
+            KeyValueRow("First UDP ACK", trace.firstAckHex?.let { "${trace.firstAckLengthBytes}B $it (${trace.lastAckSourceEndpoint ?: "--"})" } ?: "--")
             KeyValueRow("TCP Flag / History", "${trace.currentTcpFlagHex} (${state.tcpFlagHistory.takeLast(4).joinToString(" -> ").ifEmpty { "--" }})")
             OutlinedButton(
                 onClick = onExportProjectionTrace,
@@ -342,6 +346,27 @@ fun ProjectionContent(
         ) {
             if (showAdvanced) {
                 val cfg = state.advancedConfig
+                Text("Projection Engine:", style = MaterialTheme.typography.bodySmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ProjectionEngineType.entries.forEach { engine ->
+                        FilterChip(
+                            selected = cfg.projectionEngine == engine,
+                            onClick = { onUpdateAdvanced { it.copy(projectionEngine = engine) } },
+                            label = { Text(engine.name) },
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Send BLE 0x4E active nav during projection (DashNav gate)", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Switch(
+                        checked = cfg.sendBleNavDuringProjection,
+                        onCheckedChange = { checked -> onUpdateAdvanced { it.copy(sendBleNavDuringProjection = checked) } },
+                    )
+                }
+
                 Text("Projection Profile:", style = MaterialTheme.typography.bodySmall)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -466,7 +491,8 @@ fun ProjectionContent(
 }
 
 private fun toneForOverall(state: OverallProjectionState): PillTone = when (state) {
-    OverallProjectionState.STREAMING, OverallProjectionState.DELIVERY_ACKNOWLEDGED -> PillTone.GOOD
+    OverallProjectionState.DELIVERY_ACKNOWLEDGED -> PillTone.GOOD
+    OverallProjectionState.TRANSMITTING_UNCONFIRMED -> PillTone.WARN
     OverallProjectionState.INITIALIZING -> PillTone.ACCENT
     OverallProjectionState.FAILED -> PillTone.FAIL
     OverallProjectionState.IDLE -> PillTone.NEUTRAL

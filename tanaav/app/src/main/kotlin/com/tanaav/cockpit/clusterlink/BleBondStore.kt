@@ -82,6 +82,17 @@ class BleBondStore(context: Context) {
         get() = enumValueOrDefault(settings.getString("proj_profile", null), ProjectionProfile.DASHNAV_COMPAT)
         set(value) = settings.edit().putString("proj_profile", value.name).apply()
 
+    var projectionEngine: com.tanaav.protocol.ProjectionEngineType
+        get() = enumValueOrDefault(
+            settings.getString("proj_engine", null),
+            com.tanaav.protocol.ProjectionEngineType.DASHNAV_COMPAT,
+        )
+        set(value) = settings.edit().putString("proj_engine", value.name).apply()
+
+    var sendBleNavDuringProjection: Boolean
+        get() = settings.getBoolean("proj_ble_nav_session", true)
+        set(value) = settings.edit().putBoolean("proj_ble_nav_session", value).apply()
+
     var keyFrameFuType: RtpKeyFrameFuType
         get() = enumValueOrDefault(settings.getString("rtp_key_fu_type", null), RtpKeyFrameFuType.DASHNAV_COMPAT_NAL7)
         set(value) = settings.edit().putString("rtp_key_fu_type", value.name).apply()

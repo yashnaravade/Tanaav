@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import com.tanaav.protocol.RtxConstants
 import com.tanaav.protocol.RtxWifiCredentialDecoder
 import com.tanaav.protocol.WifiCredentialOrigin
 import kotlinx.coroutines.CancellationException
@@ -117,22 +118,44 @@ class ClusterWifiLink(
     }
 
     @Suppress("DEPRECATION")
+    data class NetworkMetadata(
+        val networkHandle: Long,
+        val interfaceName: String?,
+        val localIpv4: String?,
+    )
+
     private fun findExistingClusterNetwork(targetSsid: String): Network? {
         val currentSsid = try {
             wifi?.connectionInfo?.ssid?.trim('"')
         } catch (_: SecurityException) {
             null
         }
+        @Suppress("DEPRECATION")
         for (net in connectivity.allNetworks) {
             val caps = connectivity.getNetworkCapabilities(net) ?: continue
             if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
             val ipv4 = getLocalIpv4(net) ?: continue
             if (!ipv4.startsWith("192.168.1.")) continue
-            if (currentSsid == null || currentSsid == "<unknown ssid>" || currentSsid.equals(targetSsid, ignoreCase = true)) {
+            val ssidMatches = currentSsid != null &&
+                currentSsid != "<unknown ssid>" &&
+                currentSsid.equals(targetSsid, ignoreCase = true)
+            val isExactClusterSubnetHost = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                ipv4 == RtxConstants.LOCAL_CLUSTER_IP
+            if (ssidMatches || isExactClusterSubnetHost) {
                 return net
             }
         }
         return null
+    }
+
+    fun describeNetwork(network: Network?): NetworkMetadata? {
+        network ?: return null
+        val lp = connectivity.getLinkProperties(network)
+        return NetworkMetadata(
+            networkHandle = network.networkHandle,
+            interfaceName = lp?.interfaceName,
+            localIpv4 = getLocalIpv4(network),
+        )
     }
 
     private suspend fun request(

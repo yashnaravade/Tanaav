@@ -23,4 +23,10 @@ object RtxConstants {
 
     const val FRAME_LENGTH = 20
     const val FRAME_XOR_MASK = 0xEA
+    const val BLE_NAV_REFRESH_INTERVAL_MS = 500L
+    const val LOCAL_CLUSTER_IP = "192.168.1.2"
+
+    const val TANAAV_BUILD_GIT_COMMIT = "dfe1562-phase2c"
+    const val DASHNAV_REF_APK_SHA256 =
+        "24048ACB4AED4401CF31C5CCBC90C5AAF534AA512EF7B7ED32ABCC8F23DBFA69"
 }

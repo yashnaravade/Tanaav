@@ -29,8 +29,8 @@ Key app files under `app/src/main/kotlin/com/tanaav/cockpit/`:
 * `clusterlink/ClusterLinkRepository.kt`: orchestrates decoupled BLE, Wi-Fi, TCP, projection sources, telemetry, and state (`SubsystemSnapshot`).
 * `clusterlink/ClusterWifiLink.kt`: connects to cluster access point with DashNav-aligned specifier request & existing link reuse.
 * `clusterlink/ClusterTcpLink.kt`: TCP control (`4444` via `RtxTcpStreamParser`) and configurable port `2000` heartbeat.
-* `clusterlink/UdpSocketFactory.kt` & `clusterlink/HudVideoStreamer.kt`: single-bind unbound UDP socket configuration, stage telemetry, H264 Canvas/Surface/`MediaProjection` encoding, RTP transmission, and sequence ACKs.
-* `clusterlink/ProjectionTraceExporter.kt`: formats redacted `.txt` projection trace & failure diagnosis reports.
+* `clusterlink/UdpSocketFactory.kt`, `clusterlink/HudProjectionEngine.kt`, `clusterlink/DashNavCompatibleProjectionEngine.kt`, & `clusterlink/HudVideoStreamer.kt`: `LOCAL_BIND`-before-`BIND_NETWORK` UDP socket configurator (`5000`/`5001`), default cleanroom DashNav-compatible engine (`4..9 FPS`, BT.601 YUV conversion, `0x7C 87` IDR FU-A), and preserved legacy comparison engine.
+* `clusterlink/ProjectionTraceExporter.kt`: formats redacted `.txt` projection trace & failure diagnosis reports (including `gitCommit`, `referenceApkSha256`, `projectionAttemptId`, network handle/interface, BLE `0x4E` count, TCP heartbeat hex, RTP seq range, and ACK raw endpoint/parse diagnostics).
 * `clusterlink/ProtocolDiagnosticsRecorder.kt`: redacted diagnostic capture and TSV export.
 * `clusterlink/BleBondStore.kt`: local preferences and bond/credential persistence.
 * `ui/theme/Theme.kt`, `ui/components/CockpitComponents.kt`, `ui/screens/*.kt`, `ui/DiagnosticsScreen.kt`: Jetpack Compose Material 3 UI (Dashboard, Projection, Navigation, Diagnostics, Settings).

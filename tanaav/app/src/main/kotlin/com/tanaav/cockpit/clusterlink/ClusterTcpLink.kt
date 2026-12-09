@@ -22,6 +22,8 @@ data class TcpHeartbeatState(
     val connected: Boolean = false,
     val lost: Boolean = false,
     val projectionActiveFlag: Boolean? = null,
+    val lastHeartbeatHex: String? = null,
+    val lastHeartbeatAtMs: Long? = null,
 )
 
 data class TcpReadiness(val serverReady: Boolean = false, val heartbeatReady: Boolean = false) {
@@ -226,11 +228,13 @@ class ClusterTcpLink(
                         activeFlag,
                     )
                     sendPacket(network, packet, 2000, 250)
+                    val sentHex = packet.joinToString("") { "%02X".format(Locale.US, it.toInt() and 0xff) }
+                    val sentAt = System.currentTimeMillis()
                     failures = 0
                     _readiness.value = _readiness.value.copy(heartbeatReady = true)
                     if (!loggedFirstSuccess) {
                         loggedFirstSuccess = true
-                        onRawHex("TCP2000 first heartbeat success (projectionFlag=${activeFlag ?: "null"})")
+                        onRawHex("TCP2000 first heartbeat success (projectionFlag=${activeFlag ?: "null"}) hex=$sentHex")
                     }
                     _heartbeat.value = TcpHeartbeatState(
                         successCount = _heartbeat.value.successCount + 1,
@@ -238,6 +242,8 @@ class ClusterTcpLink(
                         connected = true,
                         lost = false,
                         projectionActiveFlag = activeFlag,
+                        lastHeartbeatHex = sentHex,
+                        lastHeartbeatAtMs = sentAt,
                     )
                     Thread.sleep(750)
                 } catch (t: Throwable) {

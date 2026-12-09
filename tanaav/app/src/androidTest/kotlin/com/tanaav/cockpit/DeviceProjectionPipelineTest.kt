@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.test.platform.app.InstrumentationRegistry
+import com.tanaav.cockpit.clusterlink.DashNavCompatibleProjectionEngine
 import com.tanaav.cockpit.clusterlink.HudStreamSignalType
 import com.tanaav.cockpit.clusterlink.HudVideoStreamer
 import com.tanaav.cockpit.clusterlink.UdpSocketFactory
@@ -151,6 +152,71 @@ class DeviceProjectionPipelineTest {
             assertTrue(streamer.isRunning())
         } finally {
             streamer.stop()
+        }
+    }
+
+    @Test
+    fun dashNavCompatibleEngineMaintainsTargetFpsUnderHeavyDirtyWakeStormAndRestartsCleanly() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val network = cm.activeNetwork ?: cm.allNetworks.firstOrNull()
+        Assume.assumeTrue("Requires an active ConnectivityManager Network token on device", network != null)
+
+        val factory = LoopbackUdpFactory()
+        val engine = DashNavCompatibleProjectionEngine(
+            network = network!!,
+            fps = 9,
+            buildVersionName = "2C-compat-test",
+            socketFactory = factory,
+            attemptIdProvider = { "attempt-007" },
+            initialBleNavProvider = { "nav=false,man=0,mode=0x00" },
+            bleNavActiveProvider = { true },
+            bleNavFramesCountProvider = { 5L },
+            tcpHeartbeatProvider = { "5A5A001B0004" to 12345L },
+        )
+
+        val paint = Paint().apply { color = Color.GREEN }
+        try {
+            engine.start(
+                renderer = { canvas, frameCount ->
+                    canvas.drawColor(Color.rgb(6, 10, 14))
+                    paint.color = if (frameCount % 2L == 0L) Color.GREEN else Color.CYAN
+                    canvas.drawRect(30f, 30f, 386f, 290f, paint)
+                },
+                mode = ProjectionSourceMode.TEST_PATTERN,
+            )
+
+            // Simulate the 15Hz+ BLE telemetry notifyDirty() storm that previously caused 15/16 FPS overrun
+            val deadline = System.currentTimeMillis() + 2_200L
+            while (System.currentTimeMillis() < deadline) {
+                engine.notifyDirty()
+                Thread.sleep(50L)
+            }
+
+            assertTrue("Expected RTP packets from DashNavCompatibleProjectionEngine", factory.sentRtpPackets.isNotEmpty())
+            val hasDashNavIdr = factory.sentRtpPackets.any { pkt ->
+                pkt.size >= 14 &&
+                    (pkt[12].toInt() and 0xff) == 0x7C &&
+                    (pkt[13].toInt() and 0xff) == 0x87
+            }
+            assertTrue("Expected 7C 87 keyframe packet", hasDashNavIdr)
+
+            val trace = engine.trace.value
+            assertEquals("attempt-007", trace.projectionAttemptId)
+            assertTrue("Render FPS must be capped at <= 10 (actual=${trace.renderFps})", trace.renderFps in 4..10)
+            assertTrue("Encode FPS must be capped at <= 10 (actual=${trace.encodeFps})", trace.encodeFps in 4..10)
+            assertTrue("Expected matched ACK count >= 1", engine.stats.value.acknowledgedPackets >= 1L)
+
+            // Restart cleanly without SocketException: already bound
+            engine.stop()
+            engine.start(
+                renderer = { canvas, _ -> canvas.drawColor(Color.BLACK) },
+                mode = ProjectionSourceMode.INDEPENDENT_HUD,
+            )
+            Thread.sleep(250L)
+            assertTrue(engine.isRunning())
+        } finally {
+            engine.stop()
         }
     }
 }

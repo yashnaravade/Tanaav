@@ -90,6 +90,13 @@ Reported official TCP rolling layout: `5A5A | length BE16 | signal count BE16 | 
 | TCP warmup sequence | `null` (22B) -> `1s` -> `0x55/0xAA` (27B) -> `2s` -> `start()` + `requestSyncFrame()` | Exact match |
 | ACK listener | Port `5001`, sequence correlation, resilient to silent timeout | Exact match + trace capture |
 
+**Phase 2C Verified Wire, Socket & BLE `0x4E` Gate Findings**:
+* **`DashNav-releases.apk` SHA256 verified**: `24048ACB4AED4401CF31C5CCBC90C5AAF534AA512EF7B7ED32ABCC8F23DBFA69` (`com.rtxon.cockpit` v1.3.22, `versionCode=26`), matching `decompiled/jadx` and `decompiled/apktool`.
+* **Byte-for-byte wire identity proved (`DashNavBinaryDiffTest`)**: Against verbatim Java transcriptions of DashNav `RtxRtpFramer`, `RtxProtocol.buildTcpHeartbeat`, and `RtxProtocol.buildNavFrame`, Tanaav produces identical wire bytes for CSD+IDR+P-frames+rollover and TCP `2000` `null`/`0x55`/`0xAA`.
+* **BLE `0x4E` navigation gate discrepancy confirmed**: Neither DashNav (`rm.smali:1665, 3055`, `RtxBleClient.java:676-686, 806`) nor TVS Connect (`MainMapFragment.java:2376-2404`) enables projection (`0xAA`) without active navigation (`BLE 0x4E`, `modeByte = 0xFF` in DashNav every `500 ms`; idle post-handshake `0x4E` uses `man=0, modeByte = 0x00`). Physical trace `tanaav-rtx300-projection-trace[1].txt` sent TCP `0xAA` with zero BLE `0x4E` frames (`udpAckCount = 0`). Fixed by `activateBleNavForProjection()` + `modeByte = 0xFF`.
+* **Socket bind order aligned & LAN-verified**: `UdpSocketConfigurator` now calls `socket.bind(...)` **before** `network.bindSocket(...)` matching DashNav & TVS Connect; verified real over-the-air `wlan0` delivery and `:5001` ACKs on `RMX5061`.
+* **FPS overrun root cause**: Unconditional `notifyDirty()` calls at ~15 Hz BLE rate bypassed `frameWakeLock.wait(waitMs)` (`15/16 FPS` observed for `9` configured FPS). Fixed via `INDEPENDENT_HUD`-only diff wake + hard `periodMs` pacing.
+
 ## Phone integrations
 
 Official `ApacheMobileToCluster`, `PhoneStateReceiver`, `TVSPhoneStateListener`, `NotificationListenerService`, `MusicPlayback`, `MediaControlUtility` implement real phone/network/media state. Previous Tanaav hardcoded signal 4 and idle call state and stored incoming media/call events without connecting to Android providers. Later phases should use optional permission based Android providers, explicit unavailable values and no needless contact/SMS/call log access. No complete navigation engine, ride recorder or user facing media features was found in initial APK.

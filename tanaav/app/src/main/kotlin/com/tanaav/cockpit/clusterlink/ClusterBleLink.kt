@@ -98,7 +98,9 @@ class ClusterBleLink(
     @Volatile private var lastLogged5acdHex: String? = null
     @Volatile private var selectedDeviceName: String? = null
     @Volatile var navProvider: () -> NavBleSnapshot =
-        { NavBleSnapshot(false, 87, 0, 0, 0) }
+        { NavBleSnapshot(false, 0, 0, 0, 0) }
+    @Volatile var navFramesSentCount: Long = 0L
+        private set
 
     val connectedDeviceAddress: String?
         get() = activeSession?.let { it.gatt?.device?.address ?: it.device.address }
@@ -874,7 +876,17 @@ class ClusterBleLink(
                 enqueue(session, RtxBleTxEncoder.buildInitRiderFrame("Tanaav"))
                 delay(300)
                 enqueue(session, RtxBleTxEncoder.buildInitDateFrame())
-                var wasNavigating = false
+                // Match DashNav rm.smali:1665 pushImmediateNavFrame() immediately after handshake init.
+                val initialNav = navProvider()
+                enqueue(
+                    session,
+                    RtxBleTxEncoder.buildNavFrame(
+                        snapshot = initialNav,
+                        modeByte = if (initialNav.isNavigating) 0xFF else 0x00,
+                    ),
+                )
+                navFramesSentCount++
+                var wasNavigating = initialNav.isNavigating
                 while (isCurrent(session) && session.ready) {
                     val battery = getBatteryPct()
                     val keepalive = RtxBleTxEncoder.buildKeepaliveFrameNow(
@@ -885,14 +897,26 @@ class ClusterBleLink(
                     enqueue(session, keepalive)
                     val nav = navProvider()
                     if (nav.isNavigating) {
-                        enqueue(session, RtxBleTxEncoder.buildNavFrame(nav))
-                        delay(500)
-                        if (isCurrent(session)) enqueue(session, RtxBleTxEncoder.buildNavFrame(navProvider()))
+                        enqueue(session, RtxBleTxEncoder.buildNavFrame(nav, modeByte = 0xFF))
+                        navFramesSentCount++
+                        delay(RtxConstants.BLE_NAV_REFRESH_INTERVAL_MS)
+                        val refreshed = navProvider()
+                        if (isCurrent(session) && refreshed.isNavigating) {
+                            enqueue(session, RtxBleTxEncoder.buildNavFrame(refreshed, modeByte = 0xFF))
+                            navFramesSentCount++
+                        }
                         wasNavigating = true
-                        delay(500)
+                        delay(RtxConstants.BLE_NAV_REFRESH_INTERVAL_MS)
                     } else {
                         if (wasNavigating) {
-                            enqueue(session, RtxBleTxEncoder.buildNavFrame(NavBleSnapshot(false, 87, 0, 0, 0)))
+                            enqueue(
+                                session,
+                                RtxBleTxEncoder.buildNavFrame(
+                                    NavBleSnapshot(false, 0, 0, 0, 0),
+                                    modeByte = 0x00,
+                                ),
+                            )
+                            navFramesSentCount++
                             wasNavigating = false
                         }
                         delay(1_000)
@@ -948,7 +972,11 @@ class ClusterBleLink(
 
     fun pushNav(snapshot: NavBleSnapshot) {
         navProvider = { snapshot }
-        activeSession?.let { enqueue(it, RtxBleTxEncoder.buildNavFrame(snapshot)) }
+        val modeByte = if (snapshot.isNavigating) 0xFF else 0x00
+        activeSession?.let {
+            enqueue(it, RtxBleTxEncoder.buildNavFrame(snapshot, modeByte = modeByte))
+            navFramesSentCount++
+        }
     }
 
     fun triggerClusterWifiRadio(): Boolean {

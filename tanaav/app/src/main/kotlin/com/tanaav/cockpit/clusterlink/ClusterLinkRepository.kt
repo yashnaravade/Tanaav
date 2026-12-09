@@ -33,6 +33,7 @@ import com.tanaav.protocol.NavBleSnapshot
 import com.tanaav.protocol.OverallProjectionState
 import com.tanaav.protocol.PacketObservation
 import com.tanaav.protocol.ProjectionAdvancedConfig
+import com.tanaav.protocol.ProjectionEngineType
 import com.tanaav.protocol.ProjectionFailureClassifier
 import com.tanaav.protocol.ProjectionFailureCondition
 import com.tanaav.protocol.ProjectionProfile
@@ -138,7 +139,7 @@ data class ClusterUiState(
     val captureRetentionMinutes: Int = 60,
     val lastDisconnectForensics: DisconnectForensics? = null,
     val telemetry: BikeTelemetryState = BikeTelemetryState(),
-    val navSnapshot: NavBleSnapshot = NavBleSnapshot(false, 87, 0, 0, 0),
+    val navSnapshot: NavBleSnapshot = NavBleSnapshot(false, 0, 0, 0, 0),
     val vehicleStatus: VehicleStatus0x11? = null,
     val engineTelemetry: EngineTelemetry0x18? = null,
     val tpms: TpmsTelemetry0x5f? = null,
@@ -212,13 +213,17 @@ class ClusterLinkRepository(private val context: Application) {
     val state: StateFlow<ClusterUiState> = _state.asStateFlow()
     private val dateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
-    @Volatile private var hud: HudVideoStreamer? = null
+    @Volatile private var hud: HudProjectionEngine? = null
     @Volatile private var hudRenderer: ((Canvas, Long) -> Unit)? = null
     @Volatile private var activeMediaProjection: MediaProjection? = null
     @Volatile private var activeMediaProjectionDpi: Int = 160
     @Volatile private var tcpNetwork: android.net.Network? = null
     @Volatile private var manualDisconnectRequested = true
     @Volatile private var screenReceiverRegistered = false
+    @Volatile private var projectionAttemptCounter = 0
+    @Volatile private var currentAttemptId = "--"
+    @Volatile private var initialBleNavStateLabel: String? = null
+    @Volatile private var projectionNavSessionActive = false
     private var connectJob: Job? = null
     private var teardownJob: Job? = null
     private var reconnectJob: Job? = null
@@ -251,6 +256,7 @@ class ClusterLinkRepository(private val context: Application) {
     private fun loadInitialUiState(): ClusterUiState {
         val advanced = ProjectionAdvancedConfig(
             projectionProfile = store.projectionProfile,
+            projectionEngine = store.projectionEngine,
             fps = store.preferredFps,
             bitrate = store.preferredBitrate,
             iFrameIntervalSec = store.preferredIFrameIntervalSec,
@@ -260,6 +266,7 @@ class ClusterLinkRepository(private val context: Application) {
             sendSpsPpsBeforeIdr = store.sendSpsPpsBeforeIdr,
             triggerSoftApBeforeWifi = store.triggerSoftApBeforeWifi,
             forceFreshWifiPassword = store.forceFreshWifiPassword,
+            sendBleNavDuringProjection = store.sendBleNavDuringProjection,
         )
         return ClusterUiState(
             wifiHudEnabled = store.autoConnectWifi,
@@ -275,6 +282,7 @@ class ClusterLinkRepository(private val context: Application) {
             projectionTrace = ProjectionTraceState(
                 buildVersion = buildVersionName,
                 projectionProfile = advanced.projectionProfile,
+                projectionEngine = advanced.projectionEngine,
                 sourceMode = store.preferredProjectionSource,
             ),
         )
@@ -479,6 +487,7 @@ class ClusterLinkRepository(private val context: Application) {
     fun updateAdvancedConfig(transform: (ProjectionAdvancedConfig) -> ProjectionAdvancedConfig) {
         val updated = transform(_state.value.advancedConfig)
         store.projectionProfile = updated.projectionProfile
+        store.projectionEngine = updated.projectionEngine
         store.preferredFps = updated.normalizedFps()
         store.preferredBitrate = updated.normalizedBitrate()
         store.preferredIFrameIntervalSec = updated.normalizedIFrameIntervalSec()
@@ -488,10 +497,14 @@ class ClusterLinkRepository(private val context: Application) {
         store.sendSpsPpsBeforeIdr = updated.sendSpsPpsBeforeIdr
         store.triggerSoftApBeforeWifi = updated.triggerSoftApBeforeWifi
         store.forceFreshWifiPassword = updated.forceFreshWifiPassword
+        store.sendBleNavDuringProjection = updated.sendBleNavDuringProjection
         _state.value = _state.value.copy(
             advancedConfig = updated,
             fps = updated.normalizedFps(),
-            projectionTrace = _state.value.projectionTrace.copy(projectionProfile = updated.projectionProfile),
+            projectionTrace = _state.value.projectionTrace.copy(
+                projectionProfile = updated.projectionProfile,
+                projectionEngine = updated.projectionEngine,
+            ),
         )
         syncHeartbeatProjectionFlag(streamingActive = _state.value.hudRendererActive)
     }
@@ -502,10 +515,31 @@ class ClusterLinkRepository(private val context: Application) {
         hud?.setFps(clamped)
     }
 
+    private fun effectiveBleNavSnapshot(): NavBleSnapshot {
+        val userNav = _state.value.navSnapshot
+        if (userNav.isNavigating) return userNav
+        if (projectionNavSessionActive && _state.value.advancedConfig.sendBleNavDuringProjection) {
+            return userNav.copy(isNavigating = true, maneuverCode = userNav.maneuverCode.coerceAtLeast(0))
+        }
+        return userNav.copy(isNavigating = false)
+    }
+
+    private fun activateBleNavForProjection(active: Boolean) {
+        projectionNavSessionActive = active
+        val effective = effectiveBleNavSnapshot()
+        ble.navProvider = ::effectiveBleNavSnapshot
+        ble.pushNav(effective)
+        addLog(
+            "BLE 0x4E nav state synced active=${effective.isNavigating} mode=${if (effective.isNavigating) "0xFF" else "0x00"} " +
+                "(projSession=$projectionNavSessionActive userNav=${_state.value.navSnapshot.isNavigating})",
+        )
+    }
+
     fun updateNavigationPreview(snapshot: NavBleSnapshot) {
         _state.value = _state.value.copy(navSnapshot = snapshot)
         // Match DashNav tm.u() / mv.invoke(): push BLE nav frame, update TCP projection flag, and request IDR sync frame.
-        ble.pushNav(snapshot)
+        ble.navProvider = ::effectiveBleNavSnapshot
+        ble.pushNav(effectiveBleNavSnapshot())
         syncHeartbeatProjectionFlag(streamingActive = _state.value.hudRendererActive)
         hud?.requestSyncFrame()
         hud?.notifyDirty()
@@ -583,6 +617,9 @@ class ClusterLinkRepository(private val context: Application) {
             setPhase(LinkPhase.HANDSHAKING_BLE)
         }
         setPhase(LinkPhase.BLE_CONNECTED)
+        ble.navProvider = ::effectiveBleNavSnapshot
+        val initNav = effectiveBleNavSnapshot()
+        initialBleNavStateLabel = "nav=${initNav.isNavigating},man=${initNav.maneuverCode},mode=${if (initNav.isNavigating) "0xFF" else "0x00"}"
 
         if (!_state.value.wifiHudEnabled) {
             addLog("Auto-connect Wi-Fi is paused in Settings; staying on BLE telemetry only")
@@ -671,6 +708,9 @@ class ClusterLinkRepository(private val context: Application) {
             ensureOperationCurrent(generation)
             val willAutoStart = cfg.autoStartProjectionOnTcpReady &&
                 _state.value.projectionSourceMode != ProjectionSourceMode.SCREEN_MIRROR
+            if (willAutoStart && cfg.sendBleNavDuringProjection) {
+                activateBleNavForProjection(true)
+            }
             syncHeartbeatProjectionFlag(streamingActive = willAutoStart)
             if (willAutoStart) {
                 addLog("ORCHESTRATION [DASHNAV_COMPAT]: 2000ms flagged heartbeat dwell before starting video streamer + IDR sync")
@@ -684,20 +724,62 @@ class ClusterLinkRepository(private val context: Application) {
         }
     }
 
-    private fun ensureStreamerCreatedLocked(network: android.net.Network): HudVideoStreamer {
+    private fun ensureStreamerCreatedLocked(network: android.net.Network): HudProjectionEngine {
+        val desiredEngine = _state.value.advancedConfig.projectionEngine
         val existing = hud
-        if (existing != null) return existing
-        val created = HudVideoStreamer(
-            network = network,
-            fps = _state.value.fps,
-            buildVersionName = buildVersionName,
-            onDiagnostic = ::addLog,
-            diagnostics = diagnostics,
-            sessionIdProvider = { ble.activeSessionId ?: "none" },
-            onSignal = ::handleHudSignal,
-            advancedConfigProvider = { _state.value.advancedConfig },
-            isScreenLockedProvider = ::isScreenLocked,
-        )
+        val matchesEngine = when {
+            existing == null -> false
+            desiredEngine == ProjectionEngineType.DASHNAV_COMPAT -> existing is DashNavCompatibleProjectionEngine
+            else -> existing is HudVideoStreamer
+        }
+        if (existing != null && matchesEngine) return existing
+        existing?.stop()
+        hud = null
+
+        val netMeta = wifi.describeNetwork(network)
+        val attemptProvider = { currentAttemptId }
+        val hbProvider = { tcp.heartbeat.value.lastHeartbeatHex to tcp.heartbeat.value.lastHeartbeatAtMs }
+        val created: HudProjectionEngine = if (desiredEngine == ProjectionEngineType.DASHNAV_COMPAT) {
+            DashNavCompatibleProjectionEngine(
+                network = network,
+                fps = _state.value.fps,
+                buildVersionName = buildVersionName,
+                networkHandleProvider = { netMeta?.networkHandle ?: network.networkHandle },
+                networkInterfaceProvider = { netMeta?.interfaceName },
+                localIpv4Provider = { netMeta?.localIpv4 ?: _state.value.localIpv4 },
+                attemptIdProvider = attemptProvider,
+                initialBleNavProvider = { initialBleNavStateLabel },
+                bleNavActiveProvider = { ble.navProvider().isNavigating },
+                bleNavFramesCountProvider = { ble.navFramesSentCount },
+                tcpHeartbeatProvider = hbProvider,
+                onDiagnostic = ::addLog,
+                diagnostics = diagnostics,
+                sessionIdProvider = { ble.activeSessionId ?: "none" },
+                onSignal = ::handleHudSignal,
+                isScreenLockedProvider = ::isScreenLocked,
+                advancedConfigProvider = { _state.value.advancedConfig },
+            )
+        } else {
+            HudVideoStreamer(
+                network = network,
+                fps = _state.value.fps,
+                buildVersionName = buildVersionName,
+                networkHandleProvider = { netMeta?.networkHandle ?: network.networkHandle },
+                networkInterfaceProvider = { netMeta?.interfaceName },
+                localIpv4Provider = { netMeta?.localIpv4 ?: _state.value.localIpv4 },
+                attemptIdProvider = attemptProvider,
+                initialBleNavProvider = { initialBleNavStateLabel },
+                bleNavActiveProvider = { ble.navProvider().isNavigating },
+                bleNavFramesCountProvider = { ble.navFramesSentCount },
+                tcpHeartbeatProvider = hbProvider,
+                onDiagnostic = ::addLog,
+                diagnostics = diagnostics,
+                sessionIdProvider = { ble.activeSessionId ?: "none" },
+                onSignal = ::handleHudSignal,
+                advancedConfigProvider = { _state.value.advancedConfig },
+                isScreenLockedProvider = ::isScreenLocked,
+            )
+        }
         hud = created
         _state.value = _state.value.copy(hudRendererAvailable = true)
         return created
@@ -760,6 +842,10 @@ class ClusterLinkRepository(private val context: Application) {
         } catch (_: Throwable) {
         }
 
+        currentAttemptId = "attempt-%03d".format(Locale.US, ++projectionAttemptCounter)
+        if (_state.value.advancedConfig.sendBleNavDuringProjection) {
+            activateBleNavForProjection(true)
+        }
         val streamer = ensureStreamerCreatedLocked(net)
         streamer.setFps(_state.value.fps)
         syncHeartbeatProjectionFlag(streamingActive = true)
@@ -846,6 +932,10 @@ class ClusterLinkRepository(private val context: Application) {
             hudRenderer = renderer
             return true
         }
+        currentAttemptId = "attempt-%03d".format(Locale.US, ++projectionAttemptCounter)
+        if (_state.value.advancedConfig.sendBleNavDuringProjection) {
+            activateBleNavForProjection(true)
+        }
         hudRenderer = renderer
         streamer.setFps(_state.value.fps)
         syncHeartbeatProjectionFlag(streamingActive = true)
@@ -875,7 +965,7 @@ class ClusterLinkRepository(private val context: Application) {
         }
     }
 
-    private fun observeStreamer(streamer: HudVideoStreamer) {
+    private fun observeStreamer(streamer: HudProjectionEngine) {
         streamStatsJob?.cancel()
         streamTraceJob?.cancel()
         traceFailureMonitorJob?.cancel()
@@ -885,15 +975,21 @@ class ClusterLinkRepository(private val context: Application) {
             }
         }
         streamTraceJob = scope.launch {
-            streamer.trace.collect { trace ->
+            streamer.trace.collect { rawTrace ->
+                val hb = tcp.heartbeat.value
+                val trace = rawTrace.copy(
+                    currentTcpFlagHex = _state.value.projectionTrace.currentTcpFlagHex,
+                    tcpFlagTransitions = _state.value.tcpFlagHistory,
+                    initialBleNavState = rawTrace.initialBleNavState ?: initialBleNavStateLabel,
+                    bleNavActiveNow = ble.navProvider().isNavigating,
+                    bleNavFramesSentCount = ble.navFramesSentCount,
+                    lastTcpHeartbeatHex = hb.lastHeartbeatHex ?: rawTrace.lastTcpHeartbeatHex,
+                    lastTcpHeartbeatAtMs = hb.lastHeartbeatAtMs ?: rawTrace.lastTcpHeartbeatAtMs,
+                )
                 val elapsed = trace.startedAtMs?.let { SystemClock.elapsedRealtime() - it } ?: 0L
                 val classified = ProjectionFailureClassifier.classify(trace, _state.value.subsystems, elapsed)
                 _state.value = _state.value.copy(
-                    projectionTrace = trace.copy(
-                        currentTcpFlagHex = _state.value.projectionTrace.currentTcpFlagHex,
-                        tcpFlagTransitions = _state.value.tcpFlagHistory,
-                        failureCondition = classified,
-                    ),
+                    projectionTrace = trace.copy(failureCondition = classified),
                 )
             }
         }
@@ -961,6 +1057,9 @@ class ClusterLinkRepository(private val context: Application) {
         traceFailureMonitorJob?.cancel()
         clearMediaProjectionSession()
         if (!preserveRenderer) hudRenderer = null
+        if (!preserveRenderer && projectionNavSessionActive) {
+            activateBleNavForProjection(false)
+        }
         syncHeartbeatProjectionFlag(streamingActive = false)
         _state.value = _state.value.copy(
             hudRendererActive = false,
@@ -1008,7 +1107,7 @@ class ClusterLinkRepository(private val context: Application) {
     fun confirmProjectionVisible(): Boolean {
         val current = _state.value
         val streamingOrAcked = current.subsystems.overallProjection in setOf(
-            OverallProjectionState.STREAMING,
+            OverallProjectionState.TRANSMITTING_UNCONFIRMED,
             OverallProjectionState.DELIVERY_ACKNOWLEDGED,
         )
         if (!streamingOrAcked) return false
@@ -1058,6 +1157,7 @@ class ClusterLinkRepository(private val context: Application) {
         traceFailureMonitorJob?.cancel()
         traceFailureMonitorJob = null
         setPhase(LinkPhase.DISCONNECTING)
+        projectionNavSessionActive = false
         hud?.stop()
         hud = null
         clearMediaProjectionSession()
@@ -1288,8 +1388,18 @@ class ClusterLinkRepository(private val context: Application) {
             is WifiPasswordEvent -> Unit
             else -> Unit
         }
-        // Wake HUD renderer immediately on telemetry changes just like DashNav notifyTelemetryDirty().
-        if (event !is UnknownFrameEvent) {
+        // Only wake HUD renderer when INDEPENDENT_HUD is active AND displayed values actually changed,
+        // preventing ~15Hz duplicate BLE telemetry wakes from overriding configured 9 FPS encoding cadence.
+        val hudVisualChanged = updated.speedKmh != current.speedKmh ||
+            updated.rpm != current.rpm ||
+            updated.fuelPct != current.fuelPct ||
+            updated.throttlePct != current.throttlePct ||
+            updated.ignitionOn != current.ignitionOn ||
+            updated.voltage != current.voltage ||
+            updated.cruisingRangeKm != current.cruisingRangeKm ||
+            updated.tripDistanceKm != current.tripDistanceKm ||
+            updated.overspeedActive != current.overspeedActive
+        if (_state.value.projectionSourceMode == ProjectionSourceMode.INDEPENDENT_HUD && hudVisualChanged) {
             hud?.notifyDirty()
         }
     }
@@ -1356,7 +1466,7 @@ class ClusterLinkRepository(private val context: Application) {
                 updateSubsystems {
                     it.copy(
                         udpTx = UdpTxSubsystemState.TRANSMITTING,
-                        overallProjection = OverallProjectionState.STREAMING,
+                        overallProjection = OverallProjectionState.TRANSMITTING_UNCONFIRMED,
                     )
                 }
                 setPhase(LinkPhase.UDP_TRANSMITTING)
@@ -1536,6 +1646,7 @@ class ClusterLinkRepository(private val context: Application) {
         streamTraceJob = null
         traceFailureMonitorJob?.cancel()
         traceFailureMonitorJob = null
+        projectionNavSessionActive = false
         hud?.stop()
         hud = null
         clearMediaProjectionSession()
@@ -1574,6 +1685,7 @@ class ClusterLinkRepository(private val context: Application) {
         streamTraceJob = null
         traceFailureMonitorJob?.cancel()
         traceFailureMonitorJob = null
+        projectionNavSessionActive = false
         hud?.stop()
         hud = null
         clearMediaProjectionSession()

@@ -63,7 +63,7 @@ enum class RendererSubsystemState {
 enum class OverallProjectionState {
     IDLE,
     INITIALIZING,
-    STREAMING,
+    TRANSMITTING_UNCONFIRMED,
     DELIVERY_ACKNOWLEDGED,
     FAILED,
 }
@@ -86,6 +86,14 @@ enum class ProjectionProfile {
 
     /** Isolated experimental configuration overrides. */
     EXPERIMENTAL_TANA,
+}
+
+enum class ProjectionEngineType {
+    /** Default: minimal clean projection engine reproducing DashNav RtxVideoStreamer + bind-then-bindSocket order. */
+    DASHNAV_COMPAT,
+
+    /** Preserved Phase 2A/2B HudVideoStreamer engine for direct A/B comparison and rollback. */
+    LEGACY_HUD,
 }
 
 enum class HeartbeatProjectionFlagMode {
@@ -131,6 +139,7 @@ enum class ProjectionFailureCondition(val userMessage: String) {
 
 data class ProjectionAdvancedConfig(
     val projectionProfile: ProjectionProfile = ProjectionProfile.DASHNAV_COMPAT,
+    val projectionEngine: ProjectionEngineType = ProjectionEngineType.DASHNAV_COMPAT,
     val fps: Int = RtxConstants.DEFAULT_HUD_FPS,
     val bitrate: Int = RtxConstants.VIDEO_BITRATE,
     val iFrameIntervalSec: Int = 3,
@@ -140,6 +149,7 @@ data class ProjectionAdvancedConfig(
     val sendSpsPpsBeforeIdr: Boolean = true,
     val triggerSoftApBeforeWifi: Boolean = true,
     val forceFreshWifiPassword: Boolean = false,
+    val sendBleNavDuringProjection: Boolean = true,
 ) {
     fun normalizedFps(): Int = fps.coerceIn(RtxConstants.MIN_HUD_FPS, 15)
     fun normalizedBitrate(): Int = bitrate.coerceIn(200_000, 2_000_000)
@@ -163,17 +173,29 @@ data class DisconnectForensics(
 
 data class ProjectionTraceState(
     val buildVersion: String = "1.0",
+    val gitCommit: String = RtxConstants.TANAAV_BUILD_GIT_COMMIT,
+    val referenceApkSha256: String = RtxConstants.DASHNAV_REF_APK_SHA256,
     val projectionProfile: ProjectionProfile = ProjectionProfile.DASHNAV_COMPAT,
+    val projectionEngine: ProjectionEngineType = ProjectionEngineType.DASHNAV_COMPAT,
     val sessionId: String = "none",
+    val projectionAttemptId: String = "--",
     val sourceMode: ProjectionSourceMode = ProjectionSourceMode.TEST_PATTERN,
     val encoderName: String? = null,
     val configuredFormat: String? = null,
     val actualOutputFormat: String? = null,
+    val networkId: Long? = null,
+    val networkInterface: String? = null,
+    val localIpv4: String? = null,
     val localUdpEndpoint: String? = null,
     val remoteUdpEndpoint: String = "${RtxConstants.CLUSTER_IP}:${RtxConstants.UDP_VIDEO_PORT}",
     val ackLocalPort: Int = RtxConstants.UDP_ACK_PORT,
     val txSocketStage: String? = null,
     val ackSocketStage: String? = null,
+    val lastTcpHeartbeatHex: String? = null,
+    val lastTcpHeartbeatAtMs: Long? = null,
+    val initialBleNavState: String? = null,
+    val bleNavActiveNow: Boolean = false,
+    val bleNavFramesSentCount: Long = 0L,
     val startedAtMs: Long? = null,
     val renderedFramesCount: Long = 0L,
     val firstRenderFrameAtMs: Long? = null,
@@ -187,13 +209,23 @@ data class ProjectionTraceState(
     val firstIdrFrameAtMs: Long? = null,
     val rtpPacketsProduced: Long = 0L,
     val rtpBytesTransmitted: Long = 0L,
+    val packetsSubmittedCount: Long = 0L,
+    val packetsSendFailedCount: Long = 0L,
+    val bytesSubmittedToSocket: Long = 0L,
+    val rtpSeqStart: Int? = null,
+    val rtpSeqEnd: Int? = null,
+    val lastPacketLengthBytes: Int? = null,
     val firstRtpHeaderHex: String? = null,
     val firstRtpFuSummary: String? = null,
     val udpAckCount: Long = 0L,
     val matchedAckCount: Long = 0L,
+    val unmatchedAckCount: Long = 0L,
     val firstAckAtMs: Long? = null,
     val firstAckLengthBytes: Int? = null,
     val firstAckHex: String? = null,
+    val lastAckRawHex: String? = null,
+    val lastAckSourceEndpoint: String? = null,
+    val lastAckParseError: String? = null,
     val currentTcpFlagHex: String = "null",
     val tcpFlagTransitions: List<String> = emptyList(),
     val renderFps: Int = 0,
@@ -238,7 +270,10 @@ object ProjectionFailureClassifier {
             trace.rtpPacketsProduced > 0L && trace.udpAckCount == 0L ->
                 ProjectionFailureCondition.NO_ACK_RECEIVED
             trace.idrFramesCount > 0L && trace.renderFps == 0 && trace.encodeFps == 0 && elapsedSinceStartMs >= 5_000L &&
-                subsystems.overallProjection in setOf(OverallProjectionState.STREAMING, OverallProjectionState.DELIVERY_ACKNOWLEDGED) ->
+                subsystems.overallProjection in setOf(
+                    OverallProjectionState.TRANSMITTING_UNCONFIRMED,
+                    OverallProjectionState.DELIVERY_ACKNOWLEDGED,
+                ) ->
                 ProjectionFailureCondition.TFT_VIDEO_FROZEN
             else -> ProjectionFailureCondition.NONE
         }

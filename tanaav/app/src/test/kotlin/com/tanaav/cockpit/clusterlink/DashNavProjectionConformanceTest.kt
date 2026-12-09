@@ -27,15 +27,23 @@ class DashNavProjectionConformanceTest {
             buildVersion = "2B-test",
             projectionProfile = ProjectionProfile.DASHNAV_COMPAT,
             sessionId = "sess-99",
+            projectionAttemptId = "attempt-003",
             sourceMode = ProjectionSourceMode.INDEPENDENT_HUD,
             encoderName = "OMX.google.h264.encoder",
             configuredFormat = "416x320@9fps,550000bps,I=3s,color=2135033992",
             actualOutputFormat = "{mime=video/avc, width=416, height=320}",
+            networkId = 276L,
+            networkInterface = "wlan0",
+            localIpv4 = "192.168.1.2",
             localUdpEndpoint = "192.168.1.2:41234",
             remoteUdpEndpoint = "192.168.1.1:5000",
             ackLocalPort = 5001,
             txSocketStage = "READY",
             ackSocketStage = "READY",
+            initialBleNavState = "nav=false,man=0,mode=0x00",
+            bleNavActiveNow = true,
+            bleNavFramesSentCount = 4L,
+            lastTcpHeartbeatHex = "5A5A001B0004",
             startedAtMs = 1_000L,
             renderedFramesCount = 36L,
             encodedFramesCount = 35L,
@@ -46,12 +54,18 @@ class DashNavProjectionConformanceTest {
             idrFramesCount = 2L,
             rtpPacketsProduced = 74L,
             rtpBytesTransmitted = 52_000L,
+            packetsSubmittedCount = 74L,
+            rtpSeqStart = 0,
+            rtpSeqEnd = 73,
+            lastPacketLengthBytes = 640,
             firstRtpHeaderHex = "8060000100000000",
             firstRtpFuSummary = "7C87",
             udpAckCount = 12L,
             matchedAckCount = 12L,
+            firstAckAtMs = 1_500L,
             firstAckLengthBytes = 16,
             firstAckHex = "5A5A00040001AA5B",
+            lastAckSourceEndpoint = "192.168.1.1:5000",
             currentTcpFlagHex = "0xAA",
             tcpFlagTransitions = listOf("init->null", "null->0x55", "0x55->0xAA"),
             renderFps = 9,
@@ -83,6 +97,11 @@ class DashNavProjectionConformanceTest {
 
         assertTrue(report.contains("=== TANAAV PROJECTION TRACE REPORT ==="))
         assertTrue(report.contains("projectionProfile=DASHNAV_COMPAT"))
+        assertTrue(report.contains("projectionEngine=DASHNAV_COMPAT"))
+        assertTrue(report.contains("projectionAttemptId=attempt-003"))
+        assertTrue(report.contains("referenceApkSha256="))
+        assertTrue(report.contains("if=wlan0 localIpv4=192.168.1.2"))
+        assertTrue(report.contains("bleNavActive=true bleNavSent=4"))
         assertTrue(report.contains("failureDiagnosis=ACK_WITHOUT_VISIBLE_TFT"))
         assertTrue(report.contains("tcpFlagHistory=init->null -> null->0x55 -> 0x55->0xAA"))
         assertTrue(report.contains("firstRtpHeaderHex=8060000100000000"))

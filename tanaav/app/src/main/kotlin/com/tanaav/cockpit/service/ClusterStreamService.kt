@@ -101,8 +101,10 @@ class ClusterStreamService : Service() {
         ackCount: Long,
     ): String {
         val streamNote = when (overallProjection) {
-            OverallProjectionState.STREAMING, OverallProjectionState.DELIVERY_ACKNOWLEDGED ->
+            OverallProjectionState.DELIVERY_ACKNOWLEDGED ->
                 " • HUD ${fps}fps (ACK $ackCount)"
+            OverallProjectionState.TRANSMITTING_UNCONFIRMED ->
+                " • TX ${fps}fps (0 ACKs - Unconfirmed)"
             OverallProjectionState.FAILED -> " • Projection Failed (Link kept)"
             else -> ""
         }

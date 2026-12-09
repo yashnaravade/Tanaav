@@ -119,16 +119,16 @@ object UdpSocketConfigurator {
                 socket.setSoTimeout(soTimeoutMs)
             }
 
+            stage = UdpSocketStage.LOCAL_BIND
+            onStage(stage)
+            check(!socket.isBound) { "$socketName was already bound before explicit bind($localPort)" }
+            socket.bind(InetSocketAddress(localPort))
+
             if (network != null) {
                 stage = UdpSocketStage.BIND_NETWORK
                 onStage(stage)
                 socket.bindToNetwork(network)
             }
-
-            stage = UdpSocketStage.LOCAL_BIND
-            onStage(stage)
-            check(!socket.isBound) { "$socketName was already bound before explicit bind($localPort)" }
-            socket.bind(InetSocketAddress(localPort))
 
             stage = UdpSocketStage.READY
             onStage(stage)

@@ -29,6 +29,15 @@ Completed in code (`tanaav/PHASE2B_REPORT.md`, `tanaav/DASHNAV_COMPATIBILITY_ANA
 
 Exit gate: stationary physical RTX 300 operator confirmation of visible TFT output and locked-screen continuity (Checkpoints B & C wait behind Checkpoint A sign-off).
 
+## Phase 2C: Critical TFT Projection Root Cause Fixes & DashNav Engine (Code & 80 JVM + 9 `RMX5061` Device Tests Complete)
+
+Completed in code (`tanaav/DASHNAV_EXACT_WIRE_COMPARISON.md`, `tanaav/PROJECTION_ROOT_CAUSE_REPORT.md`, `tanaav/PROJECTION_EXPERIMENT_RESULTS.md`):
+* Byte-for-byte wire verification (`DashNavBinaryDiffTest`) confirming `RtxRtpFramer` & `RtxTcpHeartbeatEncoder` exact parity with `DashNav-releases.apk` (`24048ACB...`), while exposing `BLE 0x4E` (`modeByte = 0xFF`) absence, inverted `UdpSocketConfigurator` bind order, `15/16 FPS` BLE dirty-wake overrun, unguarded `DatagramPacket.getSocketAddress()` ACK crash, and misleading `STREAMING` status
+* Implemented `DashNavCompatibleProjectionEngine.kt` (`ProjectionEngineType.DASHNAV_COMPAT` default) behind `HudProjectionEngine` alongside preserved `HudVideoStreamer` (`LEGACY_HUD`), updated `ClusterBleLink`/`ClusterLinkRepository` `0x4E` navigation session gate + `9 FPS` pacing, replaced `STREAMING` with `TRANSMITTING_UNCONFIRMED`, and expanded trace diagnostics + `capture_rtx_projection_compare.ps1`
+* Verified: **80 JVM tests** (`65` `:protocol` + `15` `:app`), **9 instrumentation tests on `RMX5061` Android 17** (live `wlan0` UDP `5000`/`5001` probe, both `HudVideoStreamer` and `DashNavCompatibleProjectionEngine` real `MediaCodec` tests + `9 FPS` stress cap, 6 Compose UI tests), fresh `app-debug.apk`.
+
+Exit gate: stationary physical RTX 300 acceptance test confirming UDP `5001` ACKs, visible **TANAAV** test pattern on the TFT, 5-minute stationary stability, stop/restart, and screen-locked HUD continuity.
+
 ## Checkpoint B: Offline/Hybrid Navigation & HUD Map Projection (Design Complete in `DASHNAV_FEATURE_PARITY.md`)
 
 Port cleanroom Kotlin equivalents of DashNav HUD tile/route renderer (`hl.java`), `hud_tiles_v2` local cache (`dp0.java`), OSRM/Nominatim/Overpass/offline router adapters (`sv0.java`/`y1.java`/`i91.java`), `NavState`/`RouteStep` `0x4E` auto-emitter, `geo:`/Maps share intents, Saved Places, and decoupled MapLibre preview (`NavigationScreen`).
