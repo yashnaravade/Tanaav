@@ -45,4 +45,37 @@ class TanaavAppLogicTest {
         assertEquals(200_000, cfg.normalizedBitrate())
         assertEquals(1, cfg.normalizedIFrameIntervalSec())
     }
+
+    @Test
+    fun clusterTcpLinkIgnoresProjectionFlagChangesWhileInactive() {
+        val rawLogs = mutableListOf<String>()
+        val transitions = mutableListOf<String>()
+        val tcpLink = ClusterTcpLink(
+            onRawHex = { rawLogs += it },
+            onFlagTransition = { transitions += it },
+        )
+
+        assertFalse(tcpLink.isActive())
+        tcpLink.setProjectionActiveIfActive(true)
+        tcpLink.setProjectionActiveIfActive(false)
+
+        assertTrue(rawLogs.isEmpty())
+        assertTrue(transitions.isEmpty())
+        assertEquals(null, tcpLink.heartbeat.value.projectionActiveFlag)
+    }
+
+    @Test
+    fun diagnosticsRecorderRecordCountMatchesSnapshotWithoutFullCopy() {
+        val recorder = ProtocolDiagnosticsRecorder { 1_000L }
+        assertEquals(0, recorder.recordCount())
+        recorder.startCapture()
+        val baseline = recorder.snapshot().size
+        recorder.recordSystem("line 1")
+        recorder.recordSystem("line 2")
+        assertEquals(baseline + 2, recorder.recordCount())
+        assertEquals(recorder.snapshot().size, recorder.recordCount())
+        recorder.clear()
+        assertEquals(recorder.snapshot().size, recorder.recordCount())
+        assertEquals(0, recorder.recordCount())
+    }
 }

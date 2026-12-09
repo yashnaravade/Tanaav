@@ -124,6 +124,64 @@ class ClusterWifiLink(
         val localIpv4: String?,
     )
 
+    @Suppress("DEPRECATION", "MissingPermission")
+    fun inspectClusterScanIdentity(
+        expectedSsid: String,
+        bleMac: String?,
+    ): com.tanaav.protocol.WifiIdentityResolution {
+        val hasFineLocation =
+            appContext.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasFineLocation) {
+            return com.tanaav.protocol.ClusterWifiIdentityResolver.resolveTarget(
+                expectedBleSsid = expectedSsid,
+                bleMac = bleMac,
+                scanCandidates = emptyList(),
+                scanAvailable = false,
+            )
+        }
+        val results = try {
+            wifi?.scanResults.orEmpty()
+        } catch (_: SecurityException) {
+            emptyList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (results.isEmpty()) {
+            return com.tanaav.protocol.ClusterWifiIdentityResolver.resolveTarget(
+                expectedBleSsid = expectedSsid,
+                bleMac = bleMac,
+                scanCandidates = emptyList(),
+                scanAvailable = false,
+            )
+        }
+        val candidates = results.mapNotNull { scan ->
+            val rawSsid = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                scan.wifiSsid?.toString()?.removeSurrounding("\"") ?: scan.SSID
+            } else {
+                scan.SSID
+            }
+            val cleanSsid = rawSsid?.trim().orEmpty()
+            val bssid = scan.BSSID?.trim().orEmpty()
+            if (cleanSsid.isEmpty() || bssid.isEmpty()) {
+                null
+            } else {
+                com.tanaav.protocol.WifiApScanCandidate(
+                    ssid = cleanSsid,
+                    bssid = bssid,
+                    rssi = scan.level,
+                    capabilities = scan.capabilities.orEmpty(),
+                )
+            }
+        }
+        return com.tanaav.protocol.ClusterWifiIdentityResolver.resolveTarget(
+            expectedBleSsid = expectedSsid,
+            bleMac = bleMac,
+            scanCandidates = candidates,
+            scanAvailable = candidates.isNotEmpty(),
+        )
+    }
+
     private fun findExistingClusterNetwork(targetSsid: String): Network? {
         val currentSsid = try {
             wifi?.connectionInfo?.ssid?.trim('"')

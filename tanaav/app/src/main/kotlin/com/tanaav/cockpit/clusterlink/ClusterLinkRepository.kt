@@ -26,6 +26,7 @@ import com.tanaav.protocol.DisconnectForensics
 import com.tanaav.protocol.EncoderSubsystemState
 import com.tanaav.protocol.EngineTelemetry0x18
 import com.tanaav.protocol.EngineTelemetryEvent
+import com.tanaav.protocol.HeartbeatAndNavGuard
 import com.tanaav.protocol.HeartbeatProjectionFlagMode
 import com.tanaav.protocol.LapTelemetryEvent
 import com.tanaav.protocol.LapTimer0x16
@@ -62,6 +63,7 @@ import com.tanaav.protocol.VehicleStatus0x11
 import com.tanaav.protocol.VehicleStatusEvent
 import com.tanaav.protocol.VoltageEvent
 import com.tanaav.protocol.WifiCredentialOrigin
+import com.tanaav.protocol.WifiIdentityResolutionKind
 import com.tanaav.protocol.WifiPasswordEvent
 import com.tanaav.protocol.WifiSubsystemState
 import kotlinx.coroutines.CancellationException
@@ -537,12 +539,21 @@ class ClusterLinkRepository(private val context: Application) {
 
     fun updateNavigationPreview(snapshot: NavBleSnapshot) {
         _state.value = _state.value.copy(navSnapshot = snapshot)
-        // Match DashNav tm.u() / mv.invoke(): push BLE nav frame, update TCP projection flag, and request IDR sync frame.
+        // Keep explicit native BLE turn-by-turn independent from Wi-Fi/TCP projection activation.
+        val effective = effectiveBleNavSnapshot()
         ble.navProvider = ::effectiveBleNavSnapshot
-        ble.pushNav(effectiveBleNavSnapshot())
-        syncHeartbeatProjectionFlag(streamingActive = _state.value.hudRendererActive)
-        hud?.requestSyncFrame()
-        hud?.notifyDirty()
+        ble.pushNav(effective)
+        if (_state.value.subsystems.ble == BleSubsystemState.CONNECTED) {
+            addLog(
+                "BLE 0x4E nav preview updated navigating=${snapshot.isNavigating} " +
+                    "mode=${if (effective.isNavigating) "0xFF" else "0x00"}",
+            )
+        }
+        if (HeartbeatAndNavGuard.shouldUpdateTcpProjectionFlag(_state.value.phase, tcp.isActive())) {
+            syncHeartbeatProjectionFlag(streamingActive = _state.value.hudRendererActive)
+            hud?.requestSyncFrame()
+            hud?.notifyDirty()
+        }
     }
 
     suspend fun connect(forceRescan: Boolean = false) {
@@ -629,24 +640,47 @@ class ClusterLinkRepository(private val context: Application) {
 
         val ssid = ble.connectedDeviceName
             ?: throw IllegalStateException("Resolved TVS cluster SSID is unavailable")
+        val scanIdentity = wifi.inspectClusterScanIdentity(
+            expectedSsid = ssid,
+            bleMac = ble.connectedDeviceAddress,
+        )
+        if (scanIdentity.mismatchDiagnostic != null) {
+            addLog("WIFI IDENTITY SCAN: ${scanIdentity.mismatchDiagnostic}")
+        }
         setPhase(LinkPhase.WIFI_CONNECTING)
-        updateSubsystems { it.copy(wifi = WifiSubsystemState.CONNECTING_WPA2) }
+        updateSubsystems {
+            it.copy(
+                wifi = WifiSubsystemState.CONNECTING_WPA2,
+                wifiPromptHint = if (scanIdentity.kind == WifiIdentityResolutionKind.SIBLING_BSSID_MISMATCH_DETECTED) {
+                    scanIdentity.mismatchDiagnostic
+                } else {
+                    it.wifiPromptHint
+                },
+            )
+        }
 
+        var softApTriggeredThisConnect = false
         val network = try {
             wifi.connect(
                 ssid = ssid,
                 password = credential.password,
                 credentialOrigin = credential.origin,
                 preConnectTrigger = { attempt ->
-                    if (_state.value.advancedConfig.triggerSoftApBeforeWifi) {
+                    val shouldTrigger = HeartbeatAndNavGuard.shouldTriggerSoftApOnAttempt(
+                        attemptIndex = attempt,
+                        triggerEnabled = _state.value.advancedConfig.triggerSoftApBeforeWifi,
+                        alreadyTriggeredThisSession = softApTriggeredThisConnect,
+                    )
+                    if (shouldTrigger) {
+                        softApTriggeredThisConnect = true
                         updateSubsystems { it.copy(wifi = WifiSubsystemState.TRIGGERING_RADIO) }
                         ble.triggerClusterWifiRadio()
-                        delay(if (attempt == 0) 600 else 1_200)
-                        updateSubsystems {
-                            it.copy(
-                                wifi = if (attempt < 3) WifiSubsystemState.CONNECTING_WPA2 else WifiSubsystemState.CONNECTING_WPA3,
-                            )
-                        }
+                        delay(600)
+                    }
+                    updateSubsystems {
+                        it.copy(
+                            wifi = if (attempt < 3) WifiSubsystemState.CONNECTING_WPA2 else WifiSubsystemState.CONNECTING_WPA3,
+                        )
                     }
                 },
                 onStageHint = { hint ->
@@ -1133,15 +1167,17 @@ class ClusterLinkRepository(private val context: Application) {
     }
 
     private fun syncHeartbeatProjectionFlag(streamingActive: Boolean) {
-        val navigating = _state.value.navSnapshot.isNavigating
-        val flag: Boolean? = when (_state.value.advancedConfig.heartbeatFlagMode) {
-            HeartbeatProjectionFlagMode.AUTO_WHEN_STREAMING -> streamingActive || navigating
-            HeartbeatProjectionFlagMode.DASHNAV_NAV_ONLY -> navigating
-            HeartbeatProjectionFlagMode.OMIT_NULL -> null
-            HeartbeatProjectionFlagMode.ALWAYS_TRUE -> true
-            HeartbeatProjectionFlagMode.ALWAYS_FALSE -> false
+        if (!HeartbeatAndNavGuard.shouldUpdateTcpProjectionFlag(_state.value.phase, tcp.isActive())) {
+            return
         }
-        tcp.setProjectionActive(flag)
+        val flag = HeartbeatAndNavGuard.resolveTcpProjectionFlag(
+            mode = _state.value.advancedConfig.heartbeatFlagMode,
+            phase = _state.value.phase,
+            tcpRunning = tcp.isActive(),
+            streamingActive = streamingActive,
+            isNavigating = _state.value.navSnapshot.isNavigating,
+        )
+        tcp.setProjectionActiveIfActive(flag)
     }
 
     fun disconnect() {
@@ -1180,7 +1216,9 @@ class ClusterLinkRepository(private val context: Application) {
             hudRendererActive = false,
             tcpFlagHistory = emptyList(),
             subsystems = SubsystemSnapshot(),
+            navSnapshot = NavBleSnapshot(false, 0, 0, 0, 0),
         )
+        ble.navProvider = ::effectiveBleNavSnapshot
         val priorTeardown = teardownJob
         teardownJob = teardownScope.launch {
             priorTeardown?.join()
@@ -1222,12 +1260,12 @@ class ClusterLinkRepository(private val context: Application) {
 
     fun startDiagnosticCapture(includeDeviceIdentifiers: Boolean = false) {
         diagnostics.startCapture(includeDeviceIdentifiers)
-        _state.value = _state.value.copy(captureEnabled = true, captureRecordCount = diagnostics.snapshot().size)
+        _state.value = _state.value.copy(captureEnabled = true, captureRecordCount = diagnostics.recordCount())
     }
 
     fun stopDiagnosticCapture() {
         diagnostics.stopCapture()
-        _state.value = _state.value.copy(captureEnabled = false, captureRecordCount = diagnostics.snapshot().size)
+        _state.value = _state.value.copy(captureEnabled = false, captureRecordCount = diagnostics.recordCount())
     }
 
     fun clearDiagnosticCapture() {
@@ -1281,7 +1319,7 @@ class ClusterLinkRepository(private val context: Application) {
         val output = context.contentResolver.openOutputStream(uri)
             ?: throw IOException("Unable to open destination for diagnostic export")
         diagnostics.export(output)
-        _state.value = _state.value.copy(captureRecordCount = diagnostics.snapshot().size)
+        _state.value = _state.value.copy(captureRecordCount = diagnostics.recordCount())
     }
 
     fun addLog(message: String) {
@@ -1294,7 +1332,7 @@ class ClusterLinkRepository(private val context: Application) {
         }
         diagnostics.recordSystem(safeMessage)
         if (diagnostics.isCapturing()) {
-            _state.value = _state.value.copy(captureRecordCount = diagnostics.snapshot().size)
+            _state.value = _state.value.copy(captureRecordCount = diagnostics.recordCount())
         }
     }
 
@@ -1669,7 +1707,9 @@ class ClusterLinkRepository(private val context: Application) {
             streamStats = StreamStats(),
             hudRendererAvailable = false,
             hudRendererActive = false,
+            navSnapshot = NavBleSnapshot(false, 0, 0, 0, 0),
         )
+        ble.navProvider = ::effectiveBleNavSnapshot
     }
 
     private fun ensureOperationCurrent(generation: Long) {
@@ -1709,7 +1749,9 @@ class ClusterLinkRepository(private val context: Application) {
             streamStats = StreamStats(),
             hudRendererAvailable = false,
             hudRendererActive = false,
+            navSnapshot = NavBleSnapshot(false, 0, 0, 0, 0),
         )
+        ble.navProvider = ::effectiveBleNavSnapshot
     }
 
     private companion object {

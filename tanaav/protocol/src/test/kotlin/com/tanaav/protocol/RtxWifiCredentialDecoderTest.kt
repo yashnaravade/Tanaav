@@ -59,4 +59,43 @@ class RtxWifiCredentialDecoderTest {
         assertFalse(res.validForWpaPassphrase)
         assertEquals("length_out_of_wpa_range_5", res.rejectionReason)
     }
+
+    @Test
+    fun decodesBothEightAndSixteenCharacterObfuscated0x29FramesIdenticallyToSpec() {
+        // 8-char credential frame (like unpersonalized/recovery cluster mode) obfuscated on wire.
+        val clear8 = ByteArray(20) { 0x00 }
+        clear8[0] = 0x5A
+        clear8[1] = 0x29
+        "SynPass8".toByteArray(Charsets.US_ASCII).copyInto(clear8, destinationOffset = 2)
+        clear8[19] = 0xFF.toByte()
+
+        val wire8 = RtxBleFrameCodec.obfuscate(clear8)
+        val deobf8 = RtxBleFrameCodec.deobfuscate(wire8)
+        val event8 = RtxBleRxParser().parse(wire8) as WifiPasswordEvent
+        val decoded8 = RtxWifiCredentialDecoder.decodeClearFrame(deobf8)
+        assertEquals("SynPass8", event8.password)
+        assertEquals("SynPass8", decoded8.password)
+        assertTrue(decoded8.validForWpaPassphrase)
+        assertEquals(8, decoded8.decodedCharLength)
+        assertEquals(16, decoded8.rawPayloadBytes)
+
+        // Full 16-char credential frame (bytes 2..17 completely filled) must not lose the 16th char
+        // or read bytes 18..19 trailer into the passphrase.
+        val clear16 = ByteArray(20)
+        clear16[0] = 0x5A
+        clear16[1] = 0x29
+        "SynPass16ByteKey".toByteArray(Charsets.US_ASCII).copyInto(clear16, destinationOffset = 2)
+        clear16[18] = 0x42
+        clear16[19] = 0xFF.toByte()
+
+        val wire16 = RtxBleFrameCodec.obfuscate(clear16)
+        val deobf16 = RtxBleFrameCodec.deobfuscate(wire16)
+        val event16 = RtxBleRxParser().parse(wire16) as WifiPasswordEvent
+        val decoded16 = RtxWifiCredentialDecoder.decodeClearFrame(deobf16)
+        assertEquals("SynPass16ByteKey", event16.password)
+        assertEquals("SynPass16ByteKey", decoded16.password)
+        assertTrue(decoded16.validForWpaPassphrase)
+        assertEquals(16, decoded16.decodedCharLength)
+        assertEquals(0, decoded16.trimmedPaddingBytes)
+    }
 }

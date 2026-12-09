@@ -309,6 +309,13 @@ class ClusterTcpLink(
         }
     }
 
+    fun isActive(): Boolean = running
+
+    fun setProjectionActiveIfActive(active: Boolean?) {
+        if (!running) return
+        setProjectionActive(active)
+    }
+
     fun setProjectionActive(active: Boolean?) {
         val label = when (active) {
             true -> "0xAA"

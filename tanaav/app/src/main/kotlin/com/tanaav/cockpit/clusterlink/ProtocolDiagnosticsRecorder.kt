@@ -105,6 +105,8 @@ class ProtocolDiagnosticsRecorder(
         ),
     )
 
+    fun recordCount(): Int = synchronized(lock) { records.size }
+
     fun recordPacket(
         sessionId: String,
         direction: DiagnosticDirection,

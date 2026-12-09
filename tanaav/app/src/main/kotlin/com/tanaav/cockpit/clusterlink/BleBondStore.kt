@@ -34,7 +34,7 @@ class BleBondStore(context: Context) {
 
     var wifiCredentialMac: String?
         get() = prefs.getString("wifi_pw_mac", null)
-        set(value) = settings.edit().putString("wifi_pw_mac", value).apply()
+        set(value) = prefs.edit().putString("wifi_pw_mac", value).apply()
 
     var wifiCredentialOriginName: String
         get() = prefs.getString("wifi_pw_origin", WifiCredentialOrigin.NONE.name)
