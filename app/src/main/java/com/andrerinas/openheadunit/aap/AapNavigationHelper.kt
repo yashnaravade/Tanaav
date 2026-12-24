@@ -75,6 +75,34 @@ class AapNavigationHelper(
     @Suppress("DEPRECATION") // Single bridge: legacy nextEventType/turnSide → NavigationUpdateIntent
     fun sendFullNavigationBroadcast(snapshot: NavigationSnapshot, navEventType: Int) {
         val prepared = prepareFullNavigationMessage(snapshot, navEventType)
+        val mcNav = (context.applicationContext as? com.andrerinas.openheadunit.App)
+            ?.let { com.andrerinas.openheadunit.App.provide(it).motorcycleController.navigationBridge }
+        if (mcNav != null) {
+            if (prepared.nextEventType != LegacyNextEvent.UNKNOWN.number && navEventType != 2) {
+                mcNav.onStructuredUpdate(
+                    com.yash.tanaav.motorcycle.RtxNavSnapshot(
+                        active = true,
+                        actionText = prepared.actionText,
+                        road = prepared.road,
+                        currentRoad = prepared.currentRoad,
+                        destination = prepared.destination,
+                        nextDistanceMeters = prepared.distanceMeters?.takeIf { it >= 0 },
+                        nextTimeSeconds = prepared.timeSeconds?.takeIf { it >= 0 },
+                        remainingDistanceMeters = prepared.totalDistanceMeters?.takeIf { it >= 0 },
+                        remainingTimeSeconds = prepared.totalTimeSeconds?.takeIf { it >= 0L },
+                        estimatedArrival = prepared.estimatedArrival,
+                        turnSide = prepared.turnSide,
+                        turnNumber = prepared.turnNumber,
+                        turnAngle = prepared.turnAngle,
+                        maneuverCode = prepared.nextManeuver,
+                        legacyNextEvent = prepared.nextEventType,
+                        laneGuidance = prepared.laneGuidance
+                    )
+                )
+            } else {
+                mcNav.clear("eventType=$navEventType")
+            }
+        }
         onNavigationUpdate?.let { publish ->
             val direction = when (prepared.turnSide) {
                 LegacySide.LEFT.number -> context.getString(R.string.night_overlay_left)

@@ -107,6 +107,9 @@ class TextureProjectionView @JvmOverloads constructor(
         AppLog.i("TextureProjectionView: Surface size changed: ${width}x$height")
         if (appliesProjectionScale) {
             ProjectionViewScaler.updateScale(this, videoWidth, videoHeight)
+            (context.applicationContext as? com.andrerinas.openheadunit.App)?.let {
+                com.andrerinas.openheadunit.App.provide(it).motorcycleController.updatePreviewSize(width, height)
+            }
         }
     }
 

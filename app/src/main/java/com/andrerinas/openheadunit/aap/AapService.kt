@@ -972,8 +972,14 @@ class AapService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOffTimestamp = SystemClock.elapsedRealtime()
                     AppLog.i("WakeDetect: SCREEN_OFF")
-                    commManager.pauseForSleep()
-                    maybeInferredAccPowerLoss { goAsync() }
+                    val mc = App.provide(this@AapService).motorcycleController
+                    mc.onScreenOff()
+                    if (mc.shouldKeepAliveOnScreenOff(commManager.isConnected)) {
+                        AppLog.i("WakeDetect: keeping AA projection alive for Tanaav motorcycle mode")
+                    } else {
+                        commManager.pauseForSleep()
+                        maybeInferredAccPowerLoss { goAsync() }
+                    }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     val now = SystemClock.elapsedRealtime()
@@ -982,6 +988,7 @@ class AapService : Service() {
                     screenOffTimestamp = 0
 
                     AppLog.i("WakeDetect: SCREEN_ON (screen was off for ${offSec}s)")
+                    App.provide(this@AapService).motorcycleController.onScreenOn()
                     AccPowerState.noteOn()
                     replaySleepHold("SCREEN_ON")
                     if (offDuration > HIBERNATE_WAKE_THRESHOLD_MS) {
@@ -1926,6 +1933,8 @@ class AapService : Service() {
         AppLog.i("AapService: Starting GpsLocationService and NightModeManager since connection is established")
         startService(GpsLocationService.intent(this))
         nightModeManager?.start()
+        val appComponent = App.provide(this)
+        appComponent.motorcycleController.onAaConnected(appComponent.videoDecoder)
 
         serviceScope.launch { commManager.startHandshake() }
     }
@@ -2322,6 +2331,9 @@ class AapService : Service() {
         nightModeManager?.stop()
 
         carKeysManager.onSessionEnded()
+        if (!superseded) {
+            App.provide(this).motorcycleController.onAaDisconnected()
+        }
 
         if (!isDestroying) updateNotification()
         autoResumePlaybackJob?.cancel()
@@ -3939,6 +3951,7 @@ class AapService : Service() {
         settingsPrefs?.unregisterOnSharedPreferenceChangeListener(deviceHackPreferenceListener)
         settingsPrefs = null
         releaseBootWakeLock()
+        App.provide(this).motorcycleController.onServiceDestroyed()
 
         // Read before the first stop below: a destroy nobody asked for leaves the group up for the
         // next service to read, while the user's own stop takes it down.

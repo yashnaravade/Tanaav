@@ -516,6 +516,12 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="false" />
 
+        <activity
+            android:name="com.yash.tanaav.motorcycle.ClusterPreviewActivity"
+            android:label="RTX 300 Cluster Preview"
+            android:exported="true"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+
         <provider android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:enabled="@bool/shizuku_provider_enabled"

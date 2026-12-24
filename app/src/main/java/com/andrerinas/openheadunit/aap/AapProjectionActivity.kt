@@ -2913,13 +2913,19 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
 
     override fun onSurfaceChanged(surface: android.view.Surface, width: Int, height: Int, kind: VideoSurfaceKind) {
         AppLog.i("[UI_DEBUG] [AapProjectionActivity] onSurfaceChanged. Actual surface dimensions: width=$width, height=$height")
+        val mc = App.provide(this).motorcycleController
+        val intercept = mc.shouldInterceptProjectionSurface()
         val surfaceChanged = relaunchRecovery.onSurfaceChanged(
-            ownedSurface !== surface || !videoDecoder.isCurrentSurface(surface),
+            ownedSurface !== surface || (!intercept && !videoDecoder.isCurrentSurface(surface)),
             videoDecoder.surfaceStopGeneration,
         )
         isSurfaceSet = true
 
-        videoDecoder.setSurface(surface, kind)
+        if (intercept) {
+            mc.attachPreviewSurface(surface, width, height, videoDecoder)
+        } else {
+            videoDecoder.setSurface(surface, kind)
+        }
         ownedSurface = surface
         if (surfaceChanged) {
             // A replacement target must not strand a pending gain. A resize of the same
@@ -2939,7 +2945,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
                 measuredView.width == width && measuredView.height == height
             }
             if (projectionView === measuredView && ownedSurface === surface &&
-                videoDecoder.isCurrentSurface(surface) && dimensionsCurrent) {
+                (intercept || videoDecoder.isCurrentSurface(surface)) && dimensionsCurrent) {
                 updateSurfaceGeometry(width, height)
             }
         }
@@ -3003,6 +3009,14 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
     }
 
     override fun onSurfaceDestroyed(surface: android.view.Surface) {
+        val mc = App.provide(this).motorcycleController
+        if (mc.shouldInterceptProjectionSurface()) {
+            if (ownedSurface === surface) ownedSurface = null
+            mc.detachPreviewSurface(surface)
+            isSurfaceSet = false
+            AppLog.i("TanaavMC: preview surface detached - keeping decoder and video focus alive")
+            return
+        }
         if (ownedSurface === surface) ownedSurface = null
         // A relaunched instance may already own the decoder: on a singleTask relaunch the old
         // instance's surface teardown is framework-ordered after its onDestroy, and for the GLES
@@ -3042,6 +3056,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         if (!::projectionView.isInitialized) return
         val target = projectionView
         AppLog.i("[AapProjectionActivity] Received video dimensions: ${dimensions.width}x${dimensions.height}")
+        App.provide(this).motorcycleController.onVideoDimensionsChanged(dimensions.width, dimensions.height)
         runOnUiThread {
             // Main-thread serialization covers the two mutations, not a decoder lock. Validate
             // the original notification here, never acquire replacement ownership for old work.

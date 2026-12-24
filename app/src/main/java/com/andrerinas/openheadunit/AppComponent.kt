@@ -11,6 +11,7 @@ import com.andrerinas.openheadunit.connection.carkey.CarKeysManager
 import com.andrerinas.openheadunit.utils.SUExecutor
 import com.andrerinas.openheadunit.utils.Settings
 import com.andrerinas.openheadunit.aap.NightOverlayState
+import com.yash.tanaav.motorcycle.TanaavMotorcycleController
 
 class AppComponent(private val app: App) {
 
@@ -22,6 +23,7 @@ class AppComponent(private val app: App) {
     }
     val audioDecoder = AudioDecoder()
     val nightOverlayState = NightOverlayState()
+    val motorcycleController by lazy { TanaavMotorcycleController(app) }
 
     /**
      * The auxiliary display's decoder, built once a session advertises a second video sink. Its own
