@@ -38,10 +38,13 @@ data class VirtualEncoderStats(
     val iFrameIntervalSec: Int = VirtualRtxEncoderSink.SAFE_I_FRAME_INTERVAL_SEC,
     val encodedFrames: Long = 0L,
     val encodedFps: Float = 0f,
+    val transmittedFps: Float = 0f,
     val keyframes: Long = 0L,
     val rtpPackets: Long = 0L,
     val packetsSentUdp: Long = 0L,
     val ackCount: Long = 0L,
+    val lastAckElapsedMs: Long = 0L,
+    val lastUdpSendElapsedMs: Long = 0L,
     val measuredBitrateKbps: Float = 0f,
     val avgDrainLatencyMs: Float = 0f,
     val lastError: String? = null
@@ -79,6 +82,8 @@ class VirtualRtxEncoderSink(
 
     /** Debug-only listener receiving exact wire packets emitted by [RtxRtpFramer]. */
     @Volatile var onRtpPacketListener: ((RtxRtpFramer.RtpPacket) -> Unit)? = null
+    /** Optional lifecycle/telemetry event sink for automatic motorcycle test logging. */
+    @Volatile var onEncoderEvent: ((String) -> Unit)? = null
 
     private val framer = RtxRtpFramer()
     private val encodedFrames = AtomicLong(0L)
@@ -86,8 +91,13 @@ class VirtualRtxEncoderSink(
     private val rtpPackets = AtomicLong(0L)
     private val packetsSentUdp = AtomicLong(0L)
     private val ackCount = AtomicLong(0L)
+    private val lastAckElapsedMs = AtomicLong(0L)
+    private val lastUdpSendElapsedMs = AtomicLong(0L)
+    private val firstUdpLogged = AtomicBoolean(false)
+    private val firstAckLogged = AtomicBoolean(false)
     private val bytesWindow = AtomicLong(0L)
     private val framesWindow = AtomicLong(0L)
+    private val txFramesWindow = AtomicLong(0L)
 
     @Volatile private var lastError: String? = null
     @Volatile private var avgDrainMs = 0f
@@ -97,12 +107,18 @@ class VirtualRtxEncoderSink(
 
     fun isRunning(): Boolean = running.get()
 
-    /** Starts the single zero-copy H.264 encoder + optional motorcycle UDP transport (idempotent). */
+    /** Starts the single zero-copy H.264 encoder + optional motorcycle UDP transport (idempotent per mode). */
     fun start(motorcycleNetwork: Network? = null): Boolean = synchronized(lifecycleLock) {
-        if (running.get()) return@synchronized true
+        val wantLiveUdp = motorcycleNetwork != null
+        if (running.get()) {
+            if (liveUdp == wantLiveUdp) return@synchronized true
+            // Exclusive ownership: stop virtual test before starting live motorcycle UDP (or vice versa).
+            onEncoderEvent?.invoke("Replacing existing encoder mode (liveUdp=$liveUdp -> $wantLiveUdp)")
+            stopInternalLocked()
+        }
         if (bridge.ensureStarted() == null) {
             lastError = "Offscreen EGL bridge not available"
-            publishStats(0f, 0f)
+            publishStats(0f, 0f, 0f)
             return@synchronized false
         }
 
@@ -144,8 +160,13 @@ class VirtualRtxEncoderSink(
             rtpPackets.set(0L)
             packetsSentUdp.set(0L)
             ackCount.set(0L)
+            lastAckElapsedMs.set(0L)
+            lastUdpSendElapsedMs.set(0L)
+            firstUdpLogged.set(false)
+            firstAckLogged.set(false)
             bytesWindow.set(0L)
             framesWindow.set(0L)
+            txFramesWindow.set(0L)
             avgDrainMs = 0f
             lastError = null
             liveUdp = motorcycleNetwork != null
@@ -166,6 +187,9 @@ class VirtualRtxEncoderSink(
             running.set(true)
             // Exclusively bind the encoder Surface to our EGL producer (never lockCanvas).
             bridge.attachEncoderSurface(surf, width, height)
+            // Request an immediate fresh IDR keyframe on projection activation.
+            requestSyncFrame()
+            onEncoderEvent?.invoke("Encoder started ${width}x${height} @ ${initialFps}fps ${bitrateBps / 1000}kbps idr=${SAFE_I_FRAME_INTERVAL_SEC}s liveUdp=$liveUdp syncReq=true")
 
             drainThread = Thread({ drainLoop(mc, myGen) }, "tanaav-rtx-enc-drain").apply {
                 isDaemon = true
@@ -178,7 +202,7 @@ class VirtualRtxEncoderSink(
                 }
             }
             AppLog.i("TanaavRTX: zero-copy H.264 encoder started (${width}x${height} @ ${initialFps}fps, ${bitrateBps / 1000}kbps, idr=${SAFE_I_FRAME_INTERVAL_SEC}s, liveUdp=$liveUdp)")
-            publishStats(0f, 0f)
+            publishStats(0f, 0f, 0f)
             true
         } catch (t: Throwable) {
             lastError = "${t.javaClass.simpleName}: ${t.message}"
@@ -221,7 +245,7 @@ class VirtualRtxEncoderSink(
         codec = null
         runCatching { inputSurface?.release() }
         inputSurface = null
-        publishStats(0f, 0f)
+        publishStats(0f, 0f, 0f)
     }
 
     private fun drainLoop(mc: MediaCodec, myGen: Long) {
@@ -243,6 +267,7 @@ class VirtualRtxEncoderSink(
 
                         val tsMs = SystemClock.elapsedRealtime()
                         val packets = framer.packetizeAnnexB(bytes, tsMs)
+                        var sentAnyUdpForFrame = false
                         if (packets.isNotEmpty()) {
                             rtpPackets.addAndGet(packets.size.toLong())
                             val verifier = onRtpPacketListener
@@ -254,9 +279,15 @@ class VirtualRtxEncoderSink(
                                     runCatching {
                                         sock.send(DatagramPacket(p.bytes, p.bytes.size, addr, RtxProtocol.UDP_VIDEO_PORT))
                                         packetsSentUdp.incrementAndGet()
+                                        lastUdpSendElapsedMs.set(tsMs)
+                                        sentAnyUdpForFrame = true
+                                        if (firstUdpLogged.compareAndSet(false, true)) {
+                                            onEncoderEvent?.invoke("First UDP video packet sent to 192.168.1.1:${RtxProtocol.UDP_VIDEO_PORT}")
+                                        }
                                     }.onFailure { err ->
                                         if (sessionGen.get() == myGen) {
                                             lastError = "UDP send: ${err.message}"
+                                            onEncoderEvent?.invoke("UDP send error: ${err.message}")
                                         }
                                     }
                                 }
@@ -265,6 +296,7 @@ class VirtualRtxEncoderSink(
                         if (!isConfig) {
                             encodedFrames.incrementAndGet()
                             framesWindow.incrementAndGet()
+                            if (sentAnyUdpForFrame) txFramesWindow.incrementAndGet()
                             bytesWindow.addAndGet(info.size.toLong())
                             if (isKey) keyframes.incrementAndGet()
                         }
@@ -278,11 +310,13 @@ class VirtualRtxEncoderSink(
                 val elapsed = nowMs - windowStartMs
                 if (elapsed >= 1000L && sessionGen.get() == myGen) {
                     val f = framesWindow.getAndSet(0L)
+                    val txF = txFramesWindow.getAndSet(0L)
                     val b = bytesWindow.getAndSet(0L)
                     val fps = (f * 1000f) / elapsed
+                    val txFps = (txF * 1000f) / elapsed
                     val kbps = (b * 8f) / elapsed
                     windowStartMs = nowMs
-                    publishStats(fps, kbps)
+                    publishStats(fps, txFps, kbps)
                 }
             } catch (_: InterruptedException) {
                 break
@@ -302,7 +336,12 @@ class VirtualRtxEncoderSink(
         while (running.get() && sessionGen.get() == myGen) {
             try {
                 sock.receive(packet)
-                ackCount.incrementAndGet()
+                val now = SystemClock.elapsedRealtime()
+                lastAckElapsedMs.set(now)
+                val count = ackCount.incrementAndGet()
+                if (firstAckLogged.compareAndSet(false, true)) {
+                    onEncoderEvent?.invoke("First UDP ACK received on port ${RtxProtocol.UDP_ACK_PORT} (count=$count)")
+                }
             } catch (_: java.net.SocketTimeoutException) {
                 // Keep looping cleanly
             } catch (_: Throwable) {
@@ -311,7 +350,7 @@ class VirtualRtxEncoderSink(
         }
     }
 
-    private fun publishStats(fps: Float, kbps: Float) {
+    private fun publishStats(fps: Float, txFps: Float, kbps: Float) {
         val snap = VirtualEncoderStats(
             running = running.get(),
             liveUdpActive = liveUdp && running.get(),
@@ -321,10 +360,13 @@ class VirtualRtxEncoderSink(
             iFrameIntervalSec = SAFE_I_FRAME_INTERVAL_SEC,
             encodedFrames = encodedFrames.get(),
             encodedFps = fps,
+            transmittedFps = txFps,
             keyframes = keyframes.get(),
             rtpPackets = rtpPackets.get(),
             packetsSentUdp = packetsSentUdp.get(),
             ackCount = ackCount.get(),
+            lastAckElapsedMs = lastAckElapsedMs.get(),
+            lastUdpSendElapsedMs = lastUdpSendElapsedMs.get(),
             measuredBitrateKbps = kbps,
             avgDrainLatencyMs = avgDrainMs,
             lastError = lastError

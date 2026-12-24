@@ -84,3 +84,24 @@ Benchmark artifacts (gitignored): `C:\Users\yash\Desktop\Tanaav\test-results\dis
 5. **Known minor polish**:
    - `Profile D (1280x720)` default `CLEAN_MAP` vertical anchor (`yBias`) sits above bottom car position when taskbar moves to right sidebar.
    - Keep all work strictly local/private (no GitHub push; Open Headunit is AGPL-3.0, DashNav has no LICENSE file).
+
+## Pre-Bike Preparation Checkpoint (Post-`bbfef3a09`)
+- **APK built**: `C:\Users\yash\Desktop\Tanaav\app\build\outputs\apk\github\debug\com.yash.tanaav_0.1.0-alpha_debug.apk` (`39,609,993` bytes, `versionName="0.1.0-alpha"`, `versionCode=133`).
+- **Complete Unit Test Suite (reconciled from all 770 `TEST-*.xml` reports)**:
+  - Executed: **`7,333`**
+  - Passed: **`7,331`**
+  - Failed: **`0`**
+  - Skipped: **`2`**
+  - Errors: **`0`**
+  - Check: `7,331 + 0 + 2 + 0 = 7,333` (`RtxCropAndTimingTest`: `13` executed, `13` passed, `0` failed, `0` errors, `0` skipped).
+- **Network routing audit & fix (`RtxWifiConnector.kt`)**:
+  - Defaulted `bindProcessWide = false` (per-socket binding ONLY). All four motorcycle sockets are already explicitly bound: `TCP 2000` (`RtxTcpClients.kt:119`), `UDP 5000` (`VirtualRtxEncoderSink.kt:156`), `UDP 5001` (`VirtualRtxEncoderSink.kt:162`) via `network.bindSocket(...)`, and `TCP 4444` (`RtxTcpClients.kt:53`) via `localWifiIp`. Nowhere else in Open Headunit calls `bindProcessToNetwork`.
+  - Retained `bindProcessToNetwork(null)` cleanup on pre-connect, failed setup, `onLost`, disconnect, and shutdown.
+  - Added live routing diagnostics in `RtxDiagnosticsActivity` (`ProcBind`, `bike`, `cell`, `aa`, `HB`, `UDP`, `LastACK`, `Log`).
+- **Exclusive motorcycle output path (`VirtualRtxEncoderSink.kt`)**:
+  - Automatically replaces/stops any active virtual encoder test if live motorcycle UDP starts (`liveUdp` mismatch check) and stops virtual test at the start of `startMotorcycleConnection()`.
+  - Requests an immediate fresh IDR keyframe (`requestSyncFrame()`) on projection activation.
+  - Added `transmittedFps`, `lastAckElapsedMs`, `lastUdpSendElapsedMs`, first UDP packet / first ACK events.
+- **Automatic USB-free motorcycle test logger (`MotorcycleTestLogger.kt`)**:
+  - Starts automatically on `Connect Motorcycle`, flushes timestamped events synchronously to `files/rtx_test_logs/rtx_session_<stamp>.log` (retains last 10 sessions, 2 MB cap each, detects unclosed sessions after crash/force-stop), logs periodic 5-second performance stats, redacts passwords/keys/full MACs/GPS coords/non-local IPs/emails/phones, and appends directly to one-tap `Export Diagnostics`.
+- **Phone install/verification status**: `adb devices` reported **no device connected** when the final APK finished building (`com.yash.tanaav_0.1.0-alpha_debug.apk` needs to be installed via `adb install -r` once USB is reconnected, keeping app data intact; `settings.xml` on the phone previously showed Profile B `resolutionId=1`, `dpi-pixel-density=190`, `screen-orientation=2`, `experimental_15_fps=false` already saved on disk, with `800x480_190_land_day_offset_y=-0.45` to reset via the `Reset` button in `ClusterPreviewActivity`).

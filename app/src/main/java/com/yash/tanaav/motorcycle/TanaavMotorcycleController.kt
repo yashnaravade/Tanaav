@@ -156,6 +156,8 @@ class TanaavMotorcycleController(
             }
         }
         rtxSession.refreshEnvironmentMilestones()
+        val bs = bridge.stats.value
+        rtxSession.onAaSessionEvent(true, bs.decoderWidth, bs.decoderHeight)
         publishStatus("AA connected (offscreen EGL ready)")
     }
 
@@ -167,6 +169,7 @@ class TanaavMotorcycleController(
         navigationBridge.clear("AA disconnected")
         releasePartialWakeLock()
         rtxSession.refreshEnvironmentMilestones()
+        rtxSession.onAaSessionEvent(false, 0, 0)
         publishStatus("AA disconnected")
     }
 
@@ -192,12 +195,14 @@ class TanaavMotorcycleController(
             acquirePartialWakeLock()
         }
         rtxSession.refreshEnvironmentMilestones()
+        rtxSession.onScreenStateEvent(true)
         publishStatus(if (shouldKeepAliveOnScreenOff(aaSessionConnectedFlag)) "Screen off — keeping AA live" else "Screen off")
     }
 
     fun onScreenOn() {
         updatePhysicalDisplayState()
         rtxSession.refreshEnvironmentMilestones()
+        rtxSession.onScreenStateEvent(false)
     }
 
     fun reconnectSelfMode(onStatus: ((String) -> Unit)? = null) {

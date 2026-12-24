@@ -81,7 +81,8 @@ class RtxSessionController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val settingsStore = SettingsStore(context)
-    private val wifiConnector = RtxWifiConnector(context, settingsStore)
+    private val wifiConnector = RtxWifiConnector(context, settingsStore, bindProcessWide = false)
+    val testLogger = MotorcycleTestLogger(context)
     private val adaptiveFps = AdaptiveFpsController()
     private val sessionGen = AtomicLong(0L)
     private val eventsLock = Any()
@@ -119,7 +120,41 @@ class RtxSessionController(
         DiagnosticLogger.onBleEvent = { msg ->
             onBleDiagnosticLine(msg)
         }
+        wifiConnector.onNetworkEvent = { msg ->
+            recordEvent(msg)
+            testLogger.logEvent("WIFI_NET", msg)
+        }
+        encoderSink.onEncoderEvent = { msg ->
+            recordEvent(msg)
+            testLogger.logEvent("ENCODER_UDP", msg)
+        }
         refreshEnvironmentMilestones()
+    }
+
+    fun onAaSessionEvent(connected: Boolean, width: Int, height: Int) {
+        testLogger.logEvent("AA", if (connected) "AA connected (${width}x${height})" else "AA disconnected")
+    }
+
+    fun onScreenStateEvent(screenOff: Boolean) {
+        testLogger.logEvent("POWER", if (screenOff) "Screen OFF / locked" else "Screen ON / unlocked")
+    }
+
+    fun networkRoutingSummary(): String {
+        val b = bridge.stats.value
+        val e = encoderSink.stats.value
+        val now = SystemClock.elapsedRealtime()
+        val lastAckStr = if (e.lastAckElapsedMs > 0L) "${((now - e.lastAckElapsedMs) / 1000L).coerceAtLeast(0L)}s ago" else "never"
+        val udpState = when {
+            e.running && e.liveUdpActive -> "LIVE UDP (${String.format("%.1f", e.transmittedFps)} tx FPS)"
+            e.running -> "VIRTUAL TEST"
+            else -> "IDLE"
+        }
+        return buildString {
+            appendLine("ProcBind: ${wifiConnector.currentProcessBoundNetworkLabel()}")
+            appendLine("Nets: bike=${wifiConnector.isNetworkConnected()} cell=${wifiConnector.isCellularNetworkAvailable()} aa=${b.sessionActive}")
+            appendLine("HB=${_linkState.value.isHeartbeating} | UDP=$udpState | LastACK=$lastAckStr")
+            append("Log: ${if (testLogger.active.value) "RECORDING (5s)" else (testLogger.latestLogFile()?.name ?: "idle")}")
+        }
     }
 
     fun updateFromAaNavigation(nav: RtxNavSnapshot) {
@@ -210,16 +245,37 @@ class RtxSessionController(
         attemptStartMonoMs = SystemClock.elapsedRealtime()
         resetAttemptMilestones()
 
+        // Ensure virtual encoder test is never left active when starting a physical bike session.
+        if (encoderSink.isRunning() && !encoderSink.stats.value.liveUdpActive) {
+            recordEvent("Stopping virtual H.264 test before physical motorcycle connect")
+            encoderSink.stop()
+        }
+
+        // Automatically start USB-free local diagnostic logging for this motorcycle ride/test.
+        testLogger.startSession {
+            MotorcyclePerfSnapshot(
+                bridge = bridge.stats.value,
+                encoder = encoderSink.stats.value,
+                link = _linkState.value,
+                processBinding = wifiConnector.currentProcessBoundNetworkLabel(),
+                bikeNetAvailable = wifiConnector.isNetworkConnected(),
+                cellularAvailable = wifiConnector.isCellularNetworkAvailable()
+            )
+        }
+        testLogger.logEvent("SESSION", "Connect Motorcycle pressed (gen=$myGen)")
+
         if (!RtxBleClient.hasScanAndConnectPermissions(context)) {
             setMilestone(RtxMilestone.BLUETOOTH_ENABLED, MilestoneStatus.FAILED, "Missing BLUETOOTH_SCAN/CONNECT")
             _linkState.value = LinkState(phase = LinkPhase.IDLE, statusDetail = "Bluetooth permission required")
             recordEvent("Connect aborted: Bluetooth permission missing")
+            testLogger.endSession("missing bluetooth permission")
             return
         }
         if (!RtxBleClient.isBluetoothEnabled(context)) {
             setMilestone(RtxMilestone.BLUETOOTH_ENABLED, MilestoneStatus.FAILED, "Bluetooth disabled")
             _linkState.value = LinkState(phase = LinkPhase.IDLE, statusDetail = "Turn on Bluetooth first")
             recordEvent("Connect aborted: Bluetooth disabled")
+            testLogger.endSession("bluetooth disabled")
             return
         }
         setMilestone(RtxMilestone.BLUETOOTH_ENABLED, MilestoneStatus.PASSED, "Ready")
@@ -260,6 +316,7 @@ class RtxSessionController(
                     statusDetail = "Failed after ${MAX_CONNECT_RETRIES + 1} attempts: $msg",
                     reconnectAttempt = MAX_CONNECT_RETRIES
                 )
+                testLogger.endSession("failed after retries: $msg")
             }
         }
     }
@@ -341,13 +398,17 @@ class RtxSessionController(
             network = network,
             onHeartbeatSuccess = {
                 if (sessionGen.get() != myGen) return@RtxTcpClients
-                if (!firstHeartbeat.isCompleted) firstHeartbeat.complete(true)
+                if (!firstHeartbeat.isCompleted) {
+                    firstHeartbeat.complete(true)
+                    testLogger.logEvent("TCP", "TCP 2000 heartbeat connected")
+                }
                 _linkState.value = _linkState.value.copy(isHeartbeating = true)
             },
             onHeartbeatLost = {
                 if (sessionGen.get() != myGen) return@RtxTcpClients
                 _linkState.value = _linkState.value.copy(isHeartbeating = false)
                 setMilestone(RtxMilestone.TCP_HEARTBEAT_CONNECTED, MilestoneStatus.DISCONNECTED, "Heartbeat lost")
+                testLogger.logEvent("TCP", "TCP 2000 heartbeat lost")
             }
         )
         tcpClients = tcp
@@ -364,6 +425,7 @@ class RtxSessionController(
 
         tcp.setProjectionActive(true, immediate = true)
         setMilestone(RtxMilestone.PROJECTION_ACTIVATED, MilestoneStatus.PASSED, "0x55 projection ON")
+        testLogger.logEvent("PROJECTION", "Activated 0x55 projection ON over TCP 2000")
 
         startProjectionInternal(myGen, network)
     }
@@ -405,6 +467,7 @@ class RtxSessionController(
         encoderSink.stop()
         val ok = encoderSink.start(motorcycleNetwork = network)
         if (ok) {
+            encoderSink.requestSyncFrame()
             setMilestone(RtxMilestone.ENCODER_STARTED, MilestoneStatus.PASSED, "416x320 @ ${clusterSettings.targetClusterFps} FPS")
             setMilestone(RtxMilestone.UDP_TRANSMISSION_ACTIVE, MilestoneStatus.CONNECTING, "Waiting for RTP packets…")
             _linkState.value = _linkState.value.copy(
@@ -432,6 +495,7 @@ class RtxSessionController(
         connectJob = null
         scope.launch {
             stopInternal(restoreWifi = true, markDisconnected = true)
+            testLogger.endSession("user disconnect")
         }
     }
 
@@ -440,6 +504,7 @@ class RtxSessionController(
         connectJob?.cancel()
         connectJob = null
         scope.launch {
+            testLogger.logEvent("SESSION", "Manual reconnect requested")
             stopInternal(restoreWifi = false, markDisconnected = true)
             delay(350L)
             startMotorcycleConnection()
@@ -454,6 +519,7 @@ class RtxSessionController(
         scope.launch {
             stopInternal(restoreWifi = true, markDisconnected = true)
             recordEvent("Cluster released cleanly")
+            testLogger.endSession("release cluster")
         }
     }
 
@@ -462,7 +528,10 @@ class RtxSessionController(
         connectJob?.cancel()
         connectJob = null
         DiagnosticLogger.onBleEvent = null
+        wifiConnector.onNetworkEvent = null
+        encoderSink.onEncoderEvent = null
         stopInternal(restoreWifi = true, markDisconnected = true)
+        testLogger.endSession("service destroyed")
     }
 
     fun exportSanitizedDiagnostics(
@@ -478,22 +547,28 @@ class RtxSessionController(
             appendLine("AA Session: connected=${bridgeStats.sessionActive} validFrame=${bridgeStats.hasValidFrame} screenOff=${bridgeStats.screenOff}")
             appendLine("Decoder: ${bridgeStats.decoderWidth}x${bridgeStats.decoderHeight} frames=${bridgeStats.decodedFrames} uniq=${bridgeStats.uniqueFrameSeq} fps=${String.format("%.1f", bridgeStats.decoderFps)}")
             appendLine("Cluster: 416x320 mode=${bridgeStats.activeMode.name} frames=${bridgeStats.clusterFrames} fps=${String.format("%.1f", bridgeStats.clusterFps)} latAvg=${String.format("%.1f", bridgeStats.avgClusterRenderLatencyMs)}ms glErr=${bridgeStats.glErrorCount} eglErr=${bridgeStats.eglErrorCount}")
-            appendLine("Encoder: running=${encStats.running} liveUdp=${encStats.liveUdpActive} target=${encStats.targetFps}fps bitrate=${encStats.bitrateBps / 1000}kbps idr=${encStats.iFrameIntervalSec}s frames=${encStats.encodedFrames} keyframes=${encStats.keyframes} rtp=${encStats.rtpPackets} udpSent=${encStats.packetsSentUdp} ack=${encStats.ackCount}")
+            appendLine("Encoder: running=${encStats.running} liveUdp=${encStats.liveUdpActive} target=${encStats.targetFps}fps bitrate=${encStats.bitrateBps / 1000}kbps idr=${encStats.iFrameIntervalSec}s frames=${encStats.encodedFrames} encFps=${String.format("%.1f", encStats.encodedFps)} txFps=${String.format("%.1f", encStats.transmittedFps)} keyframes=${encStats.keyframes} rtp=${encStats.rtpPackets} udpSent=${encStats.packetsSentUdp} ack=${encStats.ackCount}")
             appendLine("RTP Verifier: active=${rtpStats.active} pkts=${rtpStats.packetsReceived} gaps=${rtpStats.seqGaps} sps=${rtpStats.spsCount} pps=${rtpStats.ppsCount} idr=${rtpStats.idrCount} decoded=${rtpStats.decodedFrames} (${rtpStats.decodedWidth}x${rtpStats.decodedHeight}) errs=${rtpStats.decodeErrors}")
-            appendLine("Note: Secrets, Wi-Fi passwords, full MACs, contacts, and GPS/route locations are excluded.")
+            appendLine()
+            appendLine("--- Network Routing ---")
+            appendLine(networkRoutingSummary())
+            appendLine("Note: Secrets, Wi-Fi passwords, full MACs, contacts, non-local IPs, and GPS/route locations are redacted.")
             appendLine()
             appendLine("--- 19 RTX 300 Milestones ---")
             synchronized(milestoneMap) {
                 milestoneMap.values.forEach { entry ->
                     val t = entry.elapsedMs?.let { "${it}ms" } ?: "—"
-                    appendLine("${entry.milestone.order.toString().padStart(2, '0')}. [${entry.status.badge}] ${entry.milestone.label} ($t) ${entry.detail}")
+                    appendLine("${entry.milestone.order.toString().padStart(2, '0')}. [${entry.status.badge}] ${entry.milestone.label} ($t) ${MotorcycleTestLogger.sanitize(entry.detail)}")
                 }
             }
             appendLine()
             appendLine("--- Recent Events ---")
             synchronized(eventsLock) {
-                recentEvents.forEach { appendLine(it) }
+                recentEvents.forEach { appendLine(MotorcycleTestLogger.sanitize(it)) }
             }
+            appendLine()
+            appendLine("--- Automatic Motorcycle Test Session Log ---")
+            appendLine(testLogger.exportLatestLogText())
         }
     }
 
@@ -547,6 +622,7 @@ class RtxSessionController(
         runCatching { bleClient?.close() }
         bleClient = null
         adaptiveFps.reset()
+        testLogger.logEvent("CLEANUP", "Resources released (restoreWifi=$restoreWifi, procBind=${wifiConnector.currentProcessBoundNetworkLabel()})")
         if (markDisconnected) {
             listOf(
                 RtxMilestone.GATT_CONNECTED,
@@ -612,13 +688,14 @@ class RtxSessionController(
     }
 
     private fun recordEvent(text: String) {
-        val clean = text.replace('\n', ' ').take(120)
+        val clean = MotorcycleTestLogger.sanitize(text).take(120)
         synchronized(eventsLock) {
             val stamp = if (attemptStartMonoMs > 0L) "+${(SystemClock.elapsedRealtime() - attemptStartMonoMs) / 1000}s " else ""
             if (recentEvents.size >= MAX_EVENTS) recentEvents.removeFirst()
             recentEvents.addLast("$stamp$clean")
             _recentLogText.value = recentEvents.joinToString("\n")
         }
+        testLogger.logEvent("RTX", clean)
     }
 
     private fun sanitizeError(t: Throwable): String {

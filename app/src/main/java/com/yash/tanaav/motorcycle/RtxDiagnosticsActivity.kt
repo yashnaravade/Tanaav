@@ -174,7 +174,8 @@ class RtxDiagnosticsActivity : AppCompatActivity() {
                     appendLine("Phase: ${link.phase.label} | retry=${link.reconnectAttempt}")
                     appendLine("Detail: ${link.statusDetail}")
                     appendLine("AA: ${if (b.sessionActive) "LIVE" else "OFF"} ${b.decoderWidth}x${b.decoderHeight} uniq=${b.uniqueFrameSeq} screenOff=${b.screenOff}")
-                    append("ENC: ${if (e.running) (if (e.liveUdpActive) "LIVE UDP" else "VIRTUAL") else "IDLE"} ${e.encodedFrames}f rtp=${e.rtpPackets} udp=${e.packetsSentUdp} ack=${e.ackCount}")
+                    appendLine("ENC: ${if (e.running) (if (e.liveUdpActive) "LIVE UDP" else "VIRTUAL") else "IDLE"} ${e.encodedFrames}f rtp=${e.rtpPackets} udp=${e.packetsSentUdp} ack=${e.ackCount}")
+                    append(controller.rtxSession.networkRoutingSummary())
                 }
 
                 controller.rtxSession.milestones.value.forEach { entry ->

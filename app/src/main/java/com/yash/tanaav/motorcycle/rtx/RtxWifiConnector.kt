@@ -1,4 +1,4 @@
-﻿package com.yash.tanaav.motorcycle.rtx
+package com.yash.tanaav.motorcycle.rtx
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -88,13 +88,22 @@ class WifiStateTracker(
  */
 class RtxWifiConnector(
     context: Context,
-    private val settingsStore: SettingsStore? = null
+    private val settingsStore: SettingsStore? = null,
+    /**
+     * Per-socket binding is used by default because RtxTcpClients (TCP 2000),
+     * VirtualRtxEncoderSink (UDP 5000/5001), and ServerSocket(localWifiIp:4444)
+     * already bind explicitly to the motorcycle interface. Avoiding process-wide
+     * bindProcessToNetwork() keeps AA loopback (127.0.0.1:5277) and mobile internet isolated.
+     */
+    val bindProcessWide: Boolean = false
 ) {
     private val appContext = context.applicationContext
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val wifiManager =
         appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
+    @Volatile var onNetworkEvent: ((String) -> Unit)? = null
 
     private val connectMutex = Mutex()
     private val callbackLock = Any()
@@ -257,8 +266,12 @@ class RtxWifiConnector(
                 val isCurrent = synchronized(callbackLock) { activeCallback === this }
                 if (isCurrent) {
                     activeNetwork = network
-                    runCatching { cm.bindProcessToNetwork(network) }
-                    Log.i(TAG, "onAvailable: SSID='$ssid' network=$network boundProcess=true")
+                    if (bindProcessWide) {
+                        runCatching { cm.bindProcessToNetwork(network) }
+                    }
+                    val mode = if (bindProcessWide) "PROCESS_WIDE" else "PER_SOCKET_ONLY"
+                    Log.i(TAG, "onAvailable: SSID='$ssid' network=$network mode=$mode procBind=${currentProcessBoundNetworkLabel()}")
+                    onNetworkEvent?.invoke("Wi-Fi onAvailable ($mode, procBind=${currentProcessBoundNetworkLabel()}, cell=${isCellularNetworkAvailable()})")
                     if (!networkDeferred.isCompleted) {
                         networkDeferred.complete(network)
                     }
@@ -269,6 +282,7 @@ class RtxWifiConnector(
                 val isCurrent = synchronized(callbackLock) { activeCallback === this }
                 if (isCurrent) {
                     Log.w(TAG, "onUnavailable: SSID='$ssid'")
+                    onNetworkEvent?.invoke("Wi-Fi onUnavailable")
                     if (!networkDeferred.isCompleted) {
                         networkDeferred.completeExceptionally(IllegalStateException("Cluster Wi-Fi unavailable"))
                     }
@@ -279,6 +293,7 @@ class RtxWifiConnector(
                 val isCurrent = synchronized(callbackLock) { activeCallback === this }
                 if (!isCurrent) return
                 Log.w(TAG, "onLost: SSID='$ssid' network=$network")
+                onNetworkEvent?.invoke("Wi-Fi onLost (clearing procBind)")
                 activeNetwork = null
                 disconnectIfMatching(this)
                 if (!networkDeferred.isCompleted) {
@@ -348,6 +363,23 @@ class RtxWifiConnector(
 
     fun isNetworkConnected(): Boolean = activeNetwork != null
 
+    fun currentProcessBoundNetworkLabel(): String {
+        val bound = runCatching { connectivityManager?.boundNetworkForProcess }.getOrNull()
+        return if (bound == null) "NONE (per-socket)" else "BOUND:$bound"
+    }
+
+    @Suppress("DEPRECATION")
+    fun isCellularNetworkAvailable(): Boolean {
+        val cm = connectivityManager ?: return false
+        return runCatching {
+            cm.allNetworks.any { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@any false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+        }.getOrDefault(false)
+    }
+
     fun isWifiEnabled(): Boolean = wifiManager?.isWifiEnabled != false
 
     /** Cleanly unregisters active specifier requests and clears any process network binding. */
@@ -372,6 +404,7 @@ class RtxWifiConnector(
         }
         if (cb != null) {
             Log.i(TAG, "Unregistering Wi-Fi NetworkCallback ($reason)")
+            onNetworkEvent?.invoke("Wi-Fi cleanup ($reason, procBind=${currentProcessBoundNetworkLabel()})")
             runCatching { cm?.unregisterNetworkCallback(cb) }
                 .onFailure { Log.w(TAG, "unregisterNetworkCallback($reason): ${it.message}") }
         }

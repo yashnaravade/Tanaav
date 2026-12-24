@@ -1,6 +1,7 @@
 package com.yash.tanaav.motorcycle
 
 import com.yash.tanaav.motorcycle.rtx.ManeuverType
+import com.yash.tanaav.motorcycle.rtx.MotorcycleTestLogger
 import com.yash.tanaav.motorcycle.rtx.RtxMilestone
 import com.yash.tanaav.motorcycle.rtx.RtxProtocol
 import com.yash.tanaav.motorcycle.rtx.RtxRtpFramer
@@ -160,5 +161,21 @@ class RtxCropAndTimingTest {
         assertEquals(ManeuverType.ROUNDABOUT to 12, RtxSessionController.mapAaManeuver("At the roundabout", null))
         assertEquals(ManeuverType.UTURN to 6, RtxSessionController.mapAaManeuver("Make a U-turn", null))
         assertEquals(ManeuverType.ARRIVE to 34, RtxSessionController.mapAaManeuver("Arrive at destination", null))
+    }
+
+    @Test
+    fun motorcycleTestLoggerRedactsSecretsMacsGpsIpsEmailsAndPhones() {
+        val raw = "password=superSecret123 key=abcd1234 mac=AA:BB:CC:DD:EE:FF loc=18.5204, 73.8567 " +
+            "bike=192.168.1.1 loop=127.0.0.1 pub=103.21.244.10 mail=rider@example.com ph=+919876543210"
+        val clean = MotorcycleTestLogger.sanitize(raw)
+        assertFalse(clean.contains("superSecret123"))
+        assertFalse(clean.contains("abcd1234"))
+        assertFalse(clean.contains("DD:EE:FF"))
+        assertFalse(clean.contains("18.5204"))
+        assertFalse(clean.contains("103.21.244.10"))
+        assertFalse(clean.contains("rider@example.com"))
+        assertFalse(clean.contains("9876543210"))
+        assertTrue(clean.contains("192.168.1.1"))
+        assertTrue(clean.contains("127.0.0.1"))
     }
 }
