@@ -522,6 +522,12 @@
             android:exported="true"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
+        <activity
+            android:name="com.yash.tanaav.motorcycle.RtxDiagnosticsActivity"
+            android:label="RTX 300 Diagnostics"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+
         <provider android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:enabled="@bool/shizuku_provider_enabled"

@@ -1,7 +1,8 @@
-﻿package com.yash.tanaav.motorcycle.rtx
+package com.yash.tanaav.motorcycle.rtx
 
 import android.net.Network
 import android.util.Log
+import com.andrerinas.openheadunit.utils.useSocket
 import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -114,7 +115,7 @@ class RtxTcpClients(
     }
 
     private fun sendHeartbeatPacket(packet: ByteArray, connectTimeoutMs: Int = 2000, holdMs: Long = 250L) {
-        Socket().use { sock ->
+        Socket().useSocket { sock ->
             network.bindSocket(sock)
             sock.connect(
                 InetSocketAddress(RtxProtocol.CLUSTER_IP, RtxProtocol.TCP_HEARTBEAT_PORT),

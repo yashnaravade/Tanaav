@@ -2913,8 +2913,8 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
 
     override fun onSurfaceChanged(surface: android.view.Surface, width: Int, height: Int, kind: VideoSurfaceKind) {
         AppLog.i("[UI_DEBUG] [AapProjectionActivity] onSurfaceChanged. Actual surface dimensions: width=$width, height=$height")
-        val mc = App.provide(this).motorcycleController
-        val intercept = mc.shouldInterceptProjectionSurface()
+        val mc = (applicationContext as? App)?.let { App.provide(it).motorcycleController }
+        val intercept = mc?.shouldInterceptProjectionSurface() == true
         val surfaceChanged = relaunchRecovery.onSurfaceChanged(
             ownedSurface !== surface || (!intercept && !videoDecoder.isCurrentSurface(surface)),
             videoDecoder.surfaceStopGeneration,
@@ -2922,7 +2922,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         isSurfaceSet = true
 
         if (intercept) {
-            mc.attachPreviewSurface(surface, width, height, videoDecoder)
+            mc!!.attachPreviewSurface(surface, width, height, videoDecoder)
         } else {
             videoDecoder.setSurface(surface, kind)
         }
@@ -3009,8 +3009,8 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
     }
 
     override fun onSurfaceDestroyed(surface: android.view.Surface) {
-        val mc = App.provide(this).motorcycleController
-        if (mc.shouldInterceptProjectionSurface()) {
+        val mc = (applicationContext as? App)?.let { App.provide(it).motorcycleController }
+        if (mc != null && mc.shouldInterceptProjectionSurface()) {
             if (ownedSurface === surface) ownedSurface = null
             mc.detachPreviewSurface(surface)
             isSurfaceSet = false
@@ -3056,7 +3056,9 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         if (!::projectionView.isInitialized) return
         val target = projectionView
         AppLog.i("[AapProjectionActivity] Received video dimensions: ${dimensions.width}x${dimensions.height}")
-        App.provide(this).motorcycleController.onVideoDimensionsChanged(dimensions.width, dimensions.height)
+        (applicationContext as? App)?.let {
+            App.provide(it).motorcycleController.onVideoDimensionsChanged(dimensions.width, dimensions.height)
+        }
         runOnUiThread {
             // Main-thread serialization covers the two mutations, not a decoder lock. Validate
             // the original notification here, never acquire replacement ownership for old work.

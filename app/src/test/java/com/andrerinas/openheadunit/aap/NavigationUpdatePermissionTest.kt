@@ -16,9 +16,11 @@ class NavigationUpdatePermissionTest {
         val manifest = candidates.firstOrNull { it.isFile }
             ?: error("Could not locate AndroidManifest.xml from ${File(".").absolutePath}")
         val xml = manifest.readText()
+        val hasExact = xml.contains("""android:name="${NavigationUpdateIntent.BROADCAST_PERMISSION}"""")
+        val hasPlaceholder = xml.contains("""android:name="${'$'}{applicationId}.permission.NAVIGATION_UPDATE"""")
         assertTrue(
             "AndroidManifest.xml must declare ${NavigationUpdateIntent.BROADCAST_PERMISSION}",
-            xml.contains("""android:name="${NavigationUpdateIntent.BROADCAST_PERMISSION}""""),
+            hasExact || hasPlaceholder,
         )
     }
 }

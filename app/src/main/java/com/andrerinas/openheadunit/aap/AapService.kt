@@ -1604,6 +1604,7 @@ class AapService : Service() {
         nightModeManager = NightModeManager(this, App.provide(this).settings) { isNight ->
             AppLog.i("NightMode update: $isNight")
             commManager.send(NightModeEvent(isNight))
+            App.provide(this).motorcycleController.setNightMode(isNight)
             // Also notify local components (for AA monochrome filter)
             val intent = Intent(ACTION_NIGHT_MODE_CHANGED).apply {
                 setPackage(packageName)
@@ -4243,6 +4244,9 @@ class AapService : Service() {
                 updateMediaSessionState(false)
                 applyKeyLearnState()
             }
+            ACTION_RECONNECT_SELF_MODE   -> {
+                reconnectSelfMode()
+            }
             ACTION_STOP_SELF_MODE        -> {
                 selfLauncherManager.stop(wasConnected = commManager.isConnected)
                 val shouldActivate = shouldActivateMediaSession()
@@ -5021,6 +5025,7 @@ class AapService : Service() {
         // Service action strings used with startService() and sendBroadcast()
         const val EXTRA_SELF_MODE_VPN = "self_mode_needs_dummy_vpn"
         const val ACTION_START_SELF_MODE           = "com.andrerinas.openheadunit.ACTION_START_SELF_MODE"
+        const val ACTION_RECONNECT_SELF_MODE       = "com.andrerinas.openheadunit.ACTION_RECONNECT_SELF_MODE"
         const val ACTION_STOP_SELF_MODE            = "com.andrerinas.openheadunit.ACTION_STOP_SELF_MODE"
         const val ACTION_START_WIRELESS            = "com.andrerinas.openheadunit.ACTION_START_WIRELESS"
         const val ACTION_BT_AUTO_START              = "com.andrerinas.openheadunit.ACTION_BT_AUTO_START"
@@ -5141,5 +5146,60 @@ class AapService : Service() {
         const val EXTRA_DEVICE_NAME = "extra_device_name"
         const val EXTRA_BY_COMMAND = "extra_by_command"
         const val EXTRA_ENDPOINT_ID = "extra_endpoint_id"
+    }
+
+    private val selfReconnectInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Event-driven Self Mode reconnect for Tanaav: waits for CommManager teardown and
+     * SelfLauncherManager settle before starting the next session (no arbitrary fixed sleep).
+     */
+    fun reconnectSelfMode(onStatus: ((String) -> Unit)? = null) {
+        if (!selfReconnectInFlight.compareAndSet(false, true)) {
+            AppLog.i("AapService: reconnectSelfMode already in flight; ignoring duplicate request")
+            onStatus?.invoke("Reconnect already in progress…")
+            return
+        }
+        serviceScope.launch(Dispatchers.Main) {
+            try {
+                onStatus?.invoke("Disconnecting AA session…")
+                val wasLive = commManager.connectionState.value !is CommManager.ConnectionState.Disconnected
+                if (wasLive) {
+                    userExitedAA = true
+                    (wifiLauncherManager.active as? WifiLauncherNative)?.handshakeManager?.noteSessionEnded(false)
+                    commManager.disconnect(
+                        sendByeBye = true,
+                        isUserExit = false,
+                        honorKillOnDisconnect = false
+                    )
+                    kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                        commManager.awaitDisconnectComplete()
+                        commManager.connectionState.first { it is CommManager.ConnectionState.Disconnected }
+                    }
+                }
+                selfLauncherManager.stop(wasConnected = wasLive)
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                    while (selfLauncherManager.isLaunchInFlight() || commManager.isConnected) {
+                        delay(25L)
+                    }
+                }
+                userExitedAA = false
+                userExitCooldownUntil = 0L
+                onStatus?.invoke("Starting Self Mode…")
+                selfLauncherManager.start(needsDummyVpn = false)
+                safeMediaSessionCall {
+                    it.isActive = false
+                    it.setMetadata(null)
+                }
+                updateMediaSessionState(false)
+                applyKeyLearnState()
+                onStatus?.invoke("Connecting to 127.0.0.1:5277…")
+            } catch (t: Throwable) {
+                AppLog.e("AapService: reconnectSelfMode failed", t)
+                onStatus?.invoke("Reconnect error: ${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                selfReconnectInFlight.set(false)
+            }
+        }
     }
 }

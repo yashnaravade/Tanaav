@@ -23,7 +23,7 @@ class AppComponent(private val app: App) {
     }
     val audioDecoder = AudioDecoder()
     val nightOverlayState = NightOverlayState()
-    val motorcycleController by lazy { TanaavMotorcycleController(app) }
+    val motorcycleController by lazy { TanaavMotorcycleController(app) { settings } }
 
     /**
      * The auxiliary display's decoder, built once a session advertises a second video sink. Its own

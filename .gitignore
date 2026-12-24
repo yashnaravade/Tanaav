@@ -78,6 +78,7 @@ todos.txt
 bug/
 headunit-revived/
 user_logs
+test-results/
 deploy_old_tablet.sh
 .antigravitycli
 .agents

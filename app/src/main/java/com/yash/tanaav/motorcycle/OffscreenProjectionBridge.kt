@@ -14,6 +14,7 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
@@ -45,6 +46,7 @@ data class BridgeStats(
     val decoderHeight: Int = 0,
     val decodedFrames: Long = 0L,
     val surfaceTextureUpdates: Long = 0L,
+    val uniqueFrameSeq: Long = 0L,
     val eglRenderedFrames: Long = 0L,
     val decoderFps: Float = 0f,
     val previewFrames: Long = 0L,
@@ -59,7 +61,8 @@ data class BridgeStats(
     val lastClusterRenderLatencyMs: Float = 0f,
     val avgClusterRenderLatencyMs: Float = 0f,
     val activeCropRect: CropRect = CropRect(0f, 0f, 1f, 1f),
-    val activeMode: ClusterViewMode = ClusterViewMode.MAP_ONLY,
+    val activeSourcePixelRect: CropRect = CropRect(0f, 0f, 416f, 320f),
+    val activeMode: ClusterViewMode = ClusterViewMode.CLEAN_MAP,
     val isNightProfile: Boolean = false,
     val hasValidFrame: Boolean = false,
     val lastError: String? = null
@@ -80,7 +83,9 @@ class OffscreenProjectionBridge(
     private val clusterHeight: Int = RtxCropCalculator.CLUSTER_HEIGHT,
     private val targetFpsProvider: () -> Int = { RtxTiming.DEFAULT_FPS },
     private val cropProfileProvider: (Int, Int) -> CropProfile = { w, h -> RtxCropCalculator.recommendedProfile(w, h) },
-    private val isNightProvider: () -> Boolean = { false }
+    private val isNightProvider: () -> Boolean = { false },
+    private val hudOverlayProvider: ((Boolean) -> Pair<Bitmap, Boolean>)? = null,
+    private val hudOverlayActiveProvider: () -> Boolean = { false }
 ) {
     private val lifecycleLock = Any()
     private val bitmapLock = Any()
@@ -121,6 +126,12 @@ class OffscreenProjectionBridge(
     private var aTexCoordLoc: Int = -1
     private var uStMatrixLoc: Int = -1
     private var uTextureLoc: Int = -1
+    private var hudProgram: Int = 0
+    private var hudPosLoc: Int = -1
+    private var hudTexCoordLoc: Int = -1
+    private var hudTextureLoc: Int = -1
+    private var hudTextureId: Int = 0
+    private var hudTextureAllocated: Boolean = false
 
     private val stMatrix = FloatArray(16)
     private val fullQuadVertices = createFloatBuffer(
@@ -155,6 +166,7 @@ class OffscreenProjectionBridge(
 
     private val decodedFrameCount = AtomicLong(0L)
     private val stUpdateCount = AtomicLong(0L)
+    private val uniqueFrameSeq = AtomicLong(0L)
     private val eglRenderedCount = AtomicLong(0L)
     private val previewFrameCount = AtomicLong(0L)
     private val clusterFrameCount = AtomicLong(0L)
@@ -178,7 +190,8 @@ class OffscreenProjectionBridge(
     private var lastStatsPublishMs = 0L
     private var lastHeartbeatLogMs = 0L
     private var lastCropRect = CropRect(0f, 0f, 1f, 1f)
-    private var activeClusterMode = ClusterViewMode.MAP_ONLY
+    private var lastSourcePixelRect = CropRect(0f, 0f, 416f, 320f)
+    private var activeClusterMode = ClusterViewMode.CLEAN_MAP
     private var activeIsNight = false
     private var deferredClusterRunnable: Runnable? = null
 
@@ -246,6 +259,7 @@ class OffscreenProjectionBridge(
             }
             decodedFrameCount.set(0L)
             stUpdateCount.set(0L)
+            uniqueFrameSeq.set(0L)
             eglRenderedCount.set(0L)
             previewFrameCount.set(0L)
             clusterFrameCount.set(0L)
@@ -551,6 +565,31 @@ class OffscreenProjectionBridge(
         uStMatrixLoc = GLES20.glGetUniformLocation(glProgram, "uStMatrix")
         uTextureLoc = GLES20.glGetUniformLocation(glProgram, "uTexture")
 
+        val hvs = compileShader(GLES20.GL_VERTEX_SHADER, OVERLAY_VERTEX_SHADER)
+        val hfs = compileShader(GLES20.GL_FRAGMENT_SHADER, OVERLAY_FRAGMENT_SHADER)
+        hudProgram = GLES20.glCreateProgram()
+        GLES20.glAttachShader(hudProgram, hvs)
+        GLES20.glAttachShader(hudProgram, hfs)
+        GLES20.glLinkProgram(hudProgram)
+        val hudLink = IntArray(1)
+        GLES20.glGetProgramiv(hudProgram, GLES20.GL_LINK_STATUS, hudLink, 0)
+        check(hudLink[0] == GLES20.GL_TRUE) { "HUD program link failed: ${GLES20.glGetProgramInfoLog(hudProgram)}" }
+        GLES20.glDeleteShader(hvs)
+        GLES20.glDeleteShader(hfs)
+        hudPosLoc = GLES20.glGetAttribLocation(hudProgram, "aPosition")
+        hudTexCoordLoc = GLES20.glGetAttribLocation(hudProgram, "aTexCoord")
+        hudTextureLoc = GLES20.glGetUniformLocation(hudProgram, "uTexture")
+
+        val hudTex = IntArray(1)
+        GLES20.glGenTextures(1, hudTex, 0)
+        hudTextureId = hudTex[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTextureId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        hudTextureAllocated = false
+
         val tex = IntArray(1)
         GLES20.glGenTextures(1, tex, 0)
         oesTextureId = tex[0]
@@ -630,6 +669,7 @@ class OffscreenProjectionBridge(
 
         val nowMs = SystemClock.elapsedRealtime()
         decodedFrameCount.incrementAndGet()
+        uniqueFrameSeq.incrementAndGet()
         lastDecodedMs.set(nowMs)
         hasValidFrame = true
         frameAvailableDirty.set(true)
@@ -715,8 +755,24 @@ class OffscreenProjectionBridge(
                 dstHeight = clusterHeight
             )
             lastCropRect = geometry.uvRect
+            lastSourcePixelRect = geometry.sourcePixelRect
             activeClusterMode = profile.mode
             activeIsNight = isNight
+
+            val drawHudOverlay = hudOverlayActiveProvider() && hudOverlayProvider != null && hudProgram != 0 && hudTextureId != 0
+            if (drawHudOverlay) {
+                val res = hudOverlayProvider.invoke(isNight)
+                if (res != null && (res.second || !hudTextureAllocated) && !res.first.isRecycled) {
+                    EGL14.eglMakeCurrent(eglDisplay, dummyPbuffer, dummyPbuffer, eglContext)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTextureId)
+                    if (!hudTextureAllocated) {
+                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, res.first, 0)
+                        hudTextureAllocated = true
+                    } else {
+                        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, res.first)
+                    }
+                }
+            }
 
             cropQuadVertices.clear()
             cropQuadVertices.put(
@@ -741,6 +797,10 @@ class OffscreenProjectionBridge(
                     GLES20.glClearColor(0f, 0f, 0f, 1f)
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                     drawOesQuad(cropQuadVertices, cropSurfaceTexCoords, stMatrix)
+                    if (drawHudOverlay && hudTextureAllocated) {
+                        // Upright EGLSurface: Bitmap row 0 (top) maps to gl_Position.y=+1 (t=0).
+                        drawHudQuad(thumbTexCoords)
+                    }
                     EGLExt.eglPresentationTimeANDROID(eglDisplay, encSurf, renderStartNs)
                     if (EGL14.eglSwapBuffers(eglDisplay, encSurf)) {
                         encoderFramesFedCount.incrementAndGet()
@@ -770,6 +830,10 @@ class OffscreenProjectionBridge(
                 GLES20.glClearColor(0f, 0f, 0f, 1f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 drawOesQuad(cropQuadVertices, cropFboTexCoords, stMatrix)
+                if (drawHudOverlay && hudTextureAllocated) {
+                    // glReadPixels is bottom-up: Bitmap row 0 (top) must map to gl_Position.y=-1 (t=0).
+                    drawHudQuad(fullQuadTexCoords)
+                }
                 eglRenderedCount.incrementAndGet()
 
                 val readBuf = clusterReadBuffer
@@ -849,6 +913,28 @@ class OffscreenProjectionBridge(
         GLES20.glDisableVertexAttribArray(aTexCoordLoc)
     }
 
+    private fun drawHudQuad(texCoords: FloatBuffer) {
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUseProgram(hudProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTextureId)
+        GLES20.glUniform1i(hudTextureLoc, 0)
+
+        fullQuadVertices.position(0)
+        GLES20.glEnableVertexAttribArray(hudPosLoc)
+        GLES20.glVertexAttribPointer(hudPosLoc, 2, GLES20.GL_FLOAT, false, 0, fullQuadVertices)
+
+        texCoords.position(0)
+        GLES20.glEnableVertexAttribArray(hudTexCoordLoc)
+        GLES20.glVertexAttribPointer(hudTexCoordLoc, 2, GLES20.GL_FLOAT, false, 0, texCoords)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(hudPosLoc)
+        GLES20.glDisableVertexAttribArray(hudTexCoordLoc)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
     private fun updateRates(nowMs: Long) {
         if (rateWindowStartMs == 0L) {
             rateWindowStartMs = nowMs
@@ -894,6 +980,7 @@ class OffscreenProjectionBridge(
             decoderHeight = decoderHeight,
             decodedFrames = decodedFrameCount.get(),
             surfaceTextureUpdates = stUpdateCount.get(),
+            uniqueFrameSeq = uniqueFrameSeq.get(),
             eglRenderedFrames = eglRenderedCount.get(),
             decoderFps = lastDecoderFps,
             previewFrames = previewFrameCount.get(),
@@ -908,6 +995,7 @@ class OffscreenProjectionBridge(
             lastClusterRenderLatencyMs = lastClusterRenderMs,
             avgClusterRenderLatencyMs = avgClusterRenderMs,
             activeCropRect = lastCropRect,
+            activeSourcePixelRect = lastSourcePixelRect,
             activeMode = activeClusterMode,
             isNightProfile = activeIsNight,
             hasValidFrame = hasValidFrame,
@@ -980,10 +1068,13 @@ class OffscreenProjectionBridge(
                 if (fullThumbFboId != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(fullThumbFboId), 0)
                 if (fullThumbTextureId != 0) GLES20.glDeleteTextures(1, intArrayOf(fullThumbTextureId), 0)
                 if (oesTextureId != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
+                if (hudTextureId != 0) GLES20.glDeleteTextures(1, intArrayOf(hudTextureId), 0)
                 if (glProgram != 0) GLES20.glDeleteProgram(glProgram)
+                if (hudProgram != 0) GLES20.glDeleteProgram(hudProgram)
                 fboId = 0; fboTextureId = 0
                 fullThumbFboId = 0; fullThumbTextureId = 0
-                oesTextureId = 0; glProgram = 0
+                oesTextureId = 0; hudTextureId = 0; hudTextureAllocated = false
+                glProgram = 0; hudProgram = 0
 
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (dummyPbuffer != EGL14.EGL_NO_SURFACE) {
@@ -1046,6 +1137,23 @@ class OffscreenProjectionBridge(
             precision mediump float;
             varying vec2 vTexCoord;
             uniform samplerExternalOES uTexture;
+            void main() {
+                gl_FragColor = texture2D(uTexture, vTexCoord);
+            }
+        """
+        private const val OVERLAY_VERTEX_SHADER = """
+            attribute vec4 aPosition;
+            attribute vec2 aTexCoord;
+            varying vec2 vTexCoord;
+            void main() {
+                gl_Position = aPosition;
+                vTexCoord = aTexCoord;
+            }
+        """
+        private const val OVERLAY_FRAGMENT_SHADER = """
+            precision mediump float;
+            varying vec2 vTexCoord;
+            uniform sampler2D uTexture;
             void main() {
                 gl_FragColor = texture2D(uTexture, vTexCoord);
             }

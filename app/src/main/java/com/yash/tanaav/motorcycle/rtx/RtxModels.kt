@@ -200,12 +200,16 @@ class ClusterDarkModeDebouncer(
  * Minimal logging shim forwarding DashNav RTX 300 BLE/Wi-Fi diagnostics into Tanaav's AppLog.
  */
 object DiagnosticLogger {
+    @Volatile var onBleEvent: ((String) -> Unit)? = null
+
     fun ble(msg: String) {
         AppLog.i("[RTX_BLE] $msg")
+        runCatching { onBleEvent?.invoke(msg) }
     }
 
     fun bleDisconnect(reason: String) {
         AppLog.w("[RTX_BLE_DISC] $reason")
+        runCatching { onBleEvent?.invoke("DISC: $reason") }
     }
 
     fun event(tag: String, msg: String) {

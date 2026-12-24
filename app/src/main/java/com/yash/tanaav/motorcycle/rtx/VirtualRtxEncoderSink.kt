@@ -34,6 +34,8 @@ data class VirtualEncoderStats(
     val liveUdpActive: Boolean = false,
     val strategy: RtxRenderStrategy = RtxRenderStrategy.ANDROID_AUTO_EGL,
     val targetFps: Int = RtxTiming.DEFAULT_FPS,
+    val bitrateBps: Int = VirtualRtxEncoderSink.SAFE_10FPS_BITRATE_BPS,
+    val iFrameIntervalSec: Int = VirtualRtxEncoderSink.SAFE_I_FRAME_INTERVAL_SEC,
     val encodedFrames: Long = 0L,
     val encodedFps: Float = 0f,
     val keyframes: Long = 0L,
@@ -59,12 +61,12 @@ class VirtualRtxEncoderSink(
     private val bridge: OffscreenProjectionBridge,
     private val width: Int = RtxCropCalculator.CLUSTER_WIDTH,
     private val height: Int = RtxCropCalculator.CLUSTER_HEIGHT,
-    private val bitrateBps: Int = RtxProtocol.VIDEO_BITRATE,
     private val targetFpsProvider: () -> Int = { RtxTiming.DEFAULT_FPS },
     private val onStats: (VirtualEncoderStats) -> Unit = {}
 ) {
     private val lifecycleLock = Any()
     private val running = AtomicBoolean(false)
+    private val sessionGen = AtomicLong(0L)
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
     private var drainThread: Thread? = null
@@ -73,6 +75,10 @@ class VirtualRtxEncoderSink(
     private var ackSocket: DatagramSocket? = null
     private var clusterAddr: InetAddress? = null
     private var liveUdp = false
+    @Volatile private var activeBitrateBps: Int = SAFE_10FPS_BITRATE_BPS
+
+    /** Debug-only listener receiving exact wire packets emitted by [RtxRtpFramer]. */
+    @Volatile var onRtpPacketListener: ((RtxRtpFramer.RtpPacket) -> Unit)? = null
 
     private val framer = RtxRtpFramer()
     private val encodedFrames = AtomicLong(0L)
@@ -101,12 +107,15 @@ class VirtualRtxEncoderSink(
         }
 
         val initialFps = targetFpsProvider().coerceIn(RtxTiming.MIN_FPS, RtxTiming.MAX_EXPERIMENTAL_FPS)
+        val bitrateBps = safeTargetBitrateBps(initialFps)
+        activeBitrateBps = bitrateBps
+        val myGen = sessionGen.incrementAndGet()
         try {
             val format = MediaFormat.createVideoFormat(RtxProtocol.VIDEO_MIME, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, initialFps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SAFE_I_FRAME_INTERVAL_SEC)
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
                 setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
@@ -121,7 +130,7 @@ class VirtualRtxEncoderSink(
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
                     setInteger(MediaFormat.KEY_FRAME_RATE, initialFps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SAFE_I_FRAME_INTERVAL_SEC)
                 }
                 mc.configure(fallbackFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
@@ -158,17 +167,17 @@ class VirtualRtxEncoderSink(
             // Exclusively bind the encoder Surface to our EGL producer (never lockCanvas).
             bridge.attachEncoderSurface(surf, width, height)
 
-            drainThread = Thread({ drainLoop(mc) }, "tanaav-rtx-enc-drain").apply {
+            drainThread = Thread({ drainLoop(mc, myGen) }, "tanaav-rtx-enc-drain").apply {
                 isDaemon = true
                 start()
             }
             if (ackSocket != null) {
-                ackThread = Thread({ ackLoop(ackSocket!!) }, "tanaav-rtx-udp-ack").apply {
+                ackThread = Thread({ ackLoop(ackSocket!!, myGen) }, "tanaav-rtx-udp-ack").apply {
                     isDaemon = true
                     start()
                 }
             }
-            AppLog.i("TanaavRTX: zero-copy H.264 encoder started (${width}x${height} @ ${initialFps}fps, ${bitrateBps / 1000}kbps, liveUdp=$liveUdp)")
+            AppLog.i("TanaavRTX: zero-copy H.264 encoder started (${width}x${height} @ ${initialFps}fps, ${bitrateBps / 1000}kbps, idr=${SAFE_I_FRAME_INTERVAL_SEC}s, liveUdp=$liveUdp)")
             publishStats(0f, 0f)
             true
         } catch (t: Throwable) {
@@ -191,6 +200,7 @@ class VirtualRtxEncoderSink(
     }
 
     private fun stopInternalLocked() {
+        sessionGen.incrementAndGet()
         running.set(false)
         // Detach EGL surface BEFORE releasing MediaCodec Surface to avoid EGL_BAD_SURFACE.
         inputSurface?.let { bridge.detachEncoderSurface(it) }
@@ -214,10 +224,10 @@ class VirtualRtxEncoderSink(
         publishStats(0f, 0f)
     }
 
-    private fun drainLoop(mc: MediaCodec) {
+    private fun drainLoop(mc: MediaCodec, myGen: Long) {
         val info = MediaCodec.BufferInfo()
         var windowStartMs = SystemClock.elapsedRealtime()
-        while (running.get()) {
+        while (running.get() && sessionGen.get() == myGen) {
             try {
                 val startNs = SystemClock.elapsedRealtimeNanos()
                 val idx = mc.dequeueOutputBuffer(info, 100_000L)
@@ -235,15 +245,19 @@ class VirtualRtxEncoderSink(
                         val packets = framer.packetizeAnnexB(bytes, tsMs)
                         if (packets.isNotEmpty()) {
                             rtpPackets.addAndGet(packets.size.toLong())
+                            val verifier = onRtpPacketListener
                             val sock = udpSocket
                             val addr = clusterAddr
-                            if (sock != null && addr != null && liveUdp) {
-                                for (p in packets) {
+                            for (p in packets) {
+                                verifier?.invoke(p)
+                                if (sock != null && addr != null && liveUdp) {
                                     runCatching {
                                         sock.send(DatagramPacket(p.bytes, p.bytes.size, addr, RtxProtocol.UDP_VIDEO_PORT))
                                         packetsSentUdp.incrementAndGet()
                                     }.onFailure { err ->
-                                        lastError = "UDP send: ${err.message}"
+                                        if (sessionGen.get() == myGen) {
+                                            lastError = "UDP send: ${err.message}"
+                                        }
                                     }
                                 }
                             }
@@ -262,7 +276,7 @@ class VirtualRtxEncoderSink(
 
                 val nowMs = SystemClock.elapsedRealtime()
                 val elapsed = nowMs - windowStartMs
-                if (elapsed >= 1000L) {
+                if (elapsed >= 1000L && sessionGen.get() == myGen) {
                     val f = framesWindow.getAndSet(0L)
                     val b = bytesWindow.getAndSet(0L)
                     val fps = (f * 1000f) / elapsed
@@ -273,7 +287,7 @@ class VirtualRtxEncoderSink(
             } catch (_: InterruptedException) {
                 break
             } catch (t: Throwable) {
-                if (running.get()) {
+                if (running.get() && sessionGen.get() == myGen) {
                     lastError = "${t.javaClass.simpleName}: ${t.message}"
                     AppLog.e("TanaavRTX: encoder drain error", t)
                 }
@@ -282,10 +296,10 @@ class VirtualRtxEncoderSink(
         }
     }
 
-    private fun ackLoop(sock: DatagramSocket) {
+    private fun ackLoop(sock: DatagramSocket, myGen: Long) {
         val buf = ByteArray(64)
         val packet = DatagramPacket(buf, buf.size)
-        while (running.get()) {
+        while (running.get() && sessionGen.get() == myGen) {
             try {
                 sock.receive(packet)
                 ackCount.incrementAndGet()
@@ -303,6 +317,8 @@ class VirtualRtxEncoderSink(
             liveUdpActive = liveUdp && running.get(),
             strategy = RtxRenderStrategy.ANDROID_AUTO_EGL,
             targetFps = targetFpsProvider(),
+            bitrateBps = activeBitrateBps,
+            iFrameIntervalSec = SAFE_I_FRAME_INTERVAL_SEC,
             encodedFrames = encodedFrames.get(),
             encodedFps = fps,
             keyframes = keyframes.get(),
@@ -315,5 +331,15 @@ class VirtualRtxEncoderSink(
         )
         _stats.value = snap
         onStats(snap)
+    }
+
+    companion object {
+        // Verified DashNav RtxVideoStreamer constants.
+        const val SAFE_6FPS_BITRATE_BPS = 400_000
+        const val SAFE_10FPS_BITRATE_BPS = 520_000
+        const val SAFE_I_FRAME_INTERVAL_SEC = 2
+
+        fun safeTargetBitrateBps(targetFps: Int): Int =
+            if (targetFps <= RtxTiming.FPS_BATTERY_SAVER) SAFE_6FPS_BITRATE_BPS else SAFE_10FPS_BITRATE_BPS
     }
 }

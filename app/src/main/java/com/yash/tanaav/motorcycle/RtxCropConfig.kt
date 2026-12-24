@@ -5,10 +5,11 @@ import com.andrerinas.openheadunit.utils.Settings
 import com.yash.tanaav.motorcycle.rtx.RtxTiming
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Display resolution / DPI / orientation profiles tested for TVS Apache RTX 300 TFT projection.
- * Uses Open Headunit's existing Settings values (no hardcoded authentication changes).
+ * Uses Open Headunit's existing Settings values (no authentication modifications).
  */
 enum class RtxDisplayProfile(
     val id: String,
@@ -31,6 +32,8 @@ enum class RtxDisplayProfile(
     }
 
     companion object {
+        val RECOMMENDED_DEFAULT = PROFILE_B_480P_190
+
         fun fromId(id: String?): RtxDisplayProfile? = entries.firstOrNull { it.id == id }
 
         fun matchingCurrent(settings: Settings): RtxDisplayProfile? = entries.firstOrNull {
@@ -42,17 +45,22 @@ enum class RtxDisplayProfile(
 }
 
 /**
- * Viewing modes for the TVS Apache RTX 300 TFT (416x320).
+ * Six motorcycle viewing presets for the TVS Apache RTX 300 TFT (416x320, aspect 1.30:1).
  */
 enum class ClusterViewMode(val label: String) {
-    MAP_ONLY("Map only"),
-    MAP_WITH_GUIDANCE("Map + turn"),
+    CLEAN_MAP("Clean Map"),
+    MAP_GOOGLE_TURN("Map + Turn"),
+    MAP_GOOGLE_ETA("Map + ETA"),
+    MAP_CUSTOM_HUD("Map + HUD"),
     FULL_ANDROID_AUTO("Full AA"),
-    CUSTOM_CROP("Custom crop");
+    CUSTOM_CROP("Custom");
 
     companion object {
-        fun fromName(raw: String?): ClusterViewMode =
-            entries.firstOrNull { it.name == raw } ?: MAP_ONLY
+        fun fromName(raw: String?): ClusterViewMode = when (raw) {
+            "MAP_ONLY" -> CLEAN_MAP
+            "MAP_WITH_GUIDANCE" -> MAP_GOOGLE_ETA
+            else -> entries.firstOrNull { it.name == raw } ?: CLEAN_MAP
+        }
     }
 }
 
@@ -78,14 +86,14 @@ data class CropRect(
 }
 
 /**
- * Persistent crop configuration for a single resolution/DPI/orientation/theme slot.
+ * Persistent crop configuration for a single (resolution, dpi, orientation, day/night) slot.
  */
 data class CropProfile(
-    val mode: ClusterViewMode = ClusterViewMode.MAP_ONLY,
+    val mode: ClusterViewMode = ClusterViewMode.CLEAN_MAP,
     val zoom: Float = 1.0f,
     val offsetX: Float = 0.0f,
     val offsetY: Float = 0.0f,
-    val customRect: CropRect = CropRect(0.14f, 0.0f, 0.92f, 1.0f),
+    val customRect: CropRect = CropRect(0.0f, 68f / 480f, 416f / 800f, 388f / 480f),
     val rotationDeg: Int = 0,
     val aspectLocked: Boolean = true
 ) {
@@ -98,11 +106,9 @@ data class CropProfile(
     )
 }
 
-/**
- * Result of computing the projection geometry for the cluster FBO or encoder surface.
- */
 data class ClusterCropGeometry(
     val uvRect: CropRect,
+    val sourcePixelRect: CropRect = CropRect(0f, 0f, 416f, 320f),
     val ndcLeft: Float = -1f,
     val ndcTop: Float = 1f,
     val ndcRight: Float = 1f,
@@ -112,44 +118,44 @@ data class ClusterCropGeometry(
 object RtxCropCalculator {
     const val CLUSTER_WIDTH = 416
     const val CLUSTER_HEIGHT = 320
-    const val CLUSTER_ASPECT = CLUSTER_WIDTH.toFloat() / CLUSTER_HEIGHT.toFloat()
+    const val CLUSTER_ASPECT = CLUSTER_WIDTH.toFloat() / CLUSTER_HEIGHT.toFloat() // 1.30f
 
-    /**
-     * Generates a stable preferences slot key per negotiated resolution, orientation, and theme.
-     */
-    fun profileSlotKey(srcWidth: Int, srcHeight: Int, isNight: Boolean): String {
+    fun profileSlotKey(
+        srcWidth: Int,
+        srcHeight: Int,
+        dpi: Int = 0,
+        isNight: Boolean = false
+    ): String {
         val w = if (srcWidth > 0) srcWidth else 800
         val h = if (srcHeight > 0) srcHeight else 480
+        val orient = if (h > w) "port" else "land"
         val theme = if (isNight) "night" else "day"
-        return "${w}x${h}_${theme}_"
+        return "${w}x${h}_${dpi}_${orient}_${theme}_"
     }
 
-    /**
-     * Returns the recommended starting crop profile for a given source resolution.
-     * For 800x480 landscape, defaults to a 624x480 (1.30:1 exact match) map crop clearing AA's dock.
-     */
     fun recommendedProfile(srcWidth: Int, srcHeight: Int): CropProfile {
         val isPortrait = srcHeight > srcWidth * 1.05f
         return if (isPortrait) {
             CropProfile(
-                mode = ClusterViewMode.MAP_ONLY,
+                mode = ClusterViewMode.CLEAN_MAP,
                 zoom = 1.0f,
                 offsetX = 0.0f,
                 offsetY = 0.0f,
-                customRect = CropRect(0.10f, 0.36f, 0.90f, 0.80f),
+                customRect = CropRect(0.10f, 0.36f, 0.90f, 0.78f),
                 rotationDeg = 0,
                 aspectLocked = true
             )
         } else {
-            // 800x480 -> 624/800 = 0.78 width, leaving 0.12 left taskbar + 0.10 right margin cleanly.
-            val dock = if (srcWidth >= 1200) 0.10f else 0.12f
-            val right = (dock + 0.78f).coerceAtMost(1.0f)
+            // Exact 1:1 416x320 pixel crop on 800x480 active nav left half (no stretch!).
+            val w = min(CLUSTER_WIDTH.toFloat(), srcWidth.toFloat())
+            val h = w / CLUSTER_ASPECT
+            val top = ((srcHeight - 92f) - h).coerceAtLeast(0f) // Clear bottom AA taskbar cleanly.
             CropProfile(
-                mode = ClusterViewMode.MAP_ONLY,
+                mode = ClusterViewMode.CLEAN_MAP,
                 zoom = 1.0f,
                 offsetX = 0.0f,
                 offsetY = 0.0f,
-                customRect = CropRect(dock, 0.0f, right, 1.0f),
+                customRect = CropRect(0f, top / srcHeight, w / srcWidth, (top + h) / srcHeight).clamped(),
                 rotationDeg = 0,
                 aspectLocked = true
             )
@@ -157,8 +163,9 @@ object RtxCropCalculator {
     }
 
     /**
-     * Computes an aspect-ratio-preserving crop rectangle in top-down source image space [0..1].
-     * Guarantees Google Maps is never stretched or distorted across 800x480, 1280x720, or portrait.
+     * Computes exact crop boundaries in SOURCE PIXEL COORDINATES first, enforcing the
+     * 416:320 (1.30:1) target aspect ratio before converting to normalized UV texture coordinates.
+     * Never stretches a non-1.3 rectangle (such as 416x389) into the cluster frame.
      */
     fun computeGeometry(
         srcWidth: Int,
@@ -172,14 +179,14 @@ object RtxCropCalculator {
         val safeDstW = if (dstWidth > 0) dstWidth.toFloat() else CLUSTER_WIDTH.toFloat()
         val safeDstH = if (dstHeight > 0) dstHeight.toFloat() else CLUSTER_HEIGHT.toFloat()
         val rotatedQuarter = profile.rotationDeg == 90 || profile.rotationDeg == 270
-        val effSrcW = if (rotatedQuarter) safeSrcH else safeSrcW
-        val effSrcH = if (rotatedQuarter) safeSrcW else safeSrcH
+        val effW = if (rotatedQuarter) safeSrcH else safeSrcW
+        val effH = if (rotatedQuarter) safeSrcW else safeSrcH
         val dstAspect = safeDstW / safeDstH
 
         val p = profile.normalized()
 
         if (p.mode == ClusterViewMode.FULL_ANDROID_AUTO) {
-            val srcAspect = effSrcW / effSrcH
+            val srcAspect = effW / effH
             var ndcW = 1f
             var ndcH = 1f
             if (srcAspect > dstAspect) {
@@ -189,6 +196,7 @@ object RtxCropCalculator {
             }
             return ClusterCropGeometry(
                 uvRect = CropRect(0f, 0f, 1f, 1f),
+                sourcePixelRect = CropRect(0f, 0f, effW, effH),
                 ndcLeft = -ndcW,
                 ndcRight = ndcW,
                 ndcTop = ndcH,
@@ -196,80 +204,97 @@ object RtxCropCalculator {
             )
         }
 
-        val isPortrait = effSrcH > effSrcW * 1.05f
-        val safeZone: CropRect = when (p.mode) {
-            ClusterViewMode.MAP_ONLY -> if (isPortrait) {
-                // Skip AA portrait negotiated margins (~10%), top bar, and bottom media/taskbar.
-                CropRect(left = 0.10f, top = 0.14f, right = 0.90f, bottom = 0.88f)
+        val isPortrait = effH > effW * 1.05f
+        // Safe pixel box per preset (computed in source pixels, never normalized guessing).
+        val (boxL, boxT, boxR, boxB, yBias) = when (p.mode) {
+            ClusterViewMode.CLEAN_MAP, ClusterViewMode.MAP_CUSTOM_HUD -> if (isPortrait) {
+                val mx = effW * 0.096f // Skip AA negotiated ~10% portrait margins
+                SafeBox(mx, effH * 0.14f, effW - mx, effH * 0.86f, 0.62f)
             } else {
-                // 800x480: exact 624x480 candidate starting at left dock edge.
-                val dockLeft = if (effSrcW / effSrcH >= 1.7f) 0.08f else 0.12f
-                val zoneRight = (dockLeft + 0.86f).coerceAtMost(0.99f)
-                CropRect(left = dockLeft, top = 0.0f, right = zoneRight, bottom = 1.0f)
+                // On 800x480: left pure map (0..416 px) above bottom taskbar (0..388 px) -> exact 416x320!
+                val maxRightPx = (effW * 0.52f).coerceAtLeast(safeDstW.coerceAtMost(effW))
+                val taskbarTopPx = effH * 0.81f
+                SafeBox(0f, 0f, maxRightPx, taskbarTopPx, 0.585f)
             }
-            ClusterViewMode.MAP_WITH_GUIDANCE -> if (isPortrait) {
-                CropRect(left = 0.10f, top = 0.02f, right = 0.90f, bottom = 0.90f)
+            ClusterViewMode.MAP_GOOGLE_TURN -> if (isPortrait) {
+                val mx = effW * 0.096f
+                SafeBox(mx, effH * 0.02f, effW - mx, effH * 0.86f, 0.35f)
             } else {
-                CropRect(left = 0.08f, top = 0.0f, right = 0.99f, bottom = 1.0f)
+                // Include top-right turn banner + left road ahead while excluding bottom taskbar.
+                SafeBox(effW * 0.14f, 0f, effW * 0.93f, effH * 0.81f, 0.50f)
             }
-            ClusterViewMode.CUSTOM_CROP -> p.customRect
-            ClusterViewMode.FULL_ANDROID_AUTO -> CropRect(0f, 0f, 1f, 1f)
+            ClusterViewMode.MAP_GOOGLE_ETA -> if (isPortrait) {
+                val mx = effW * 0.096f
+                SafeBox(mx, effH * 0.02f, effW - mx, effH * 0.90f, 0.50f)
+            } else {
+                // Verified 624x480 baseline covering vehicle + turn banner + ETA card.
+                SafeBox(effW * 0.16f, 0f, effW * 0.94f, effH, 0.50f)
+            }
+            ClusterViewMode.CUSTOM_CROP -> SafeBox(
+                p.customRect.left * effW,
+                p.customRect.top * effH,
+                p.customRect.right * effW,
+                p.customRect.bottom * effH,
+                0.50f
+            )
+            ClusterViewMode.FULL_ANDROID_AUTO -> SafeBox(0f, 0f, effW, effH, 0.50f)
         }
 
+        val boxW = (boxR - boxL).coerceAtLeast(32f)
+        val boxH = (boxB - boxT).coerceAtLeast(32f)
+
+        val finalPxW: Float
+        val finalPxH: Float
         if (p.mode == ClusterViewMode.CUSTOM_CROP && !p.aspectLocked) {
-            val w = (safeZone.width / p.zoom).coerceIn(0.08f, 1f)
-            val h = (safeZone.height / p.zoom).coerceIn(0.08f, 1f)
-            val cx = (safeZone.left + safeZone.right) * 0.5f + p.offsetX
-            val cy = (safeZone.top + safeZone.bottom) * 0.5f + p.offsetY
-            val left = (cx - w * 0.5f).coerceIn(0f, max(0f, 1f - w))
-            val top = (cy - h * 0.5f).coerceIn(0f, max(0f, 1f - h))
-            return ClusterCropGeometry(uvRect = CropRect(left, top, left + w, top + h).clamped())
-        }
-
-        val zoneW = safeZone.width.coerceAtLeast(0.1f)
-        val zoneH = safeZone.height.coerceAtLeast(0.1f)
-        val zonePxW = zoneW * effSrcW
-        val zonePxH = zoneH * effSrcH
-        val basePxW: Float
-        val basePxH: Float
-        if (zonePxW / zonePxH > dstAspect) {
-            basePxH = zonePxH
-            basePxW = basePxH * dstAspect
+            finalPxW = (boxW / p.zoom).coerceIn(32f, effW)
+            finalPxH = (boxH / p.zoom).coerceIn(32f, effH)
         } else {
-            basePxW = zonePxW
-            basePxH = basePxW / dstAspect
+            // Fit exact dstAspect (1.30:1) inside the safe pixel box first.
+            val basePxW: Float
+            val basePxH: Float
+            if (boxW / boxH > dstAspect) {
+                basePxH = boxH
+                basePxW = basePxH * dstAspect
+            } else {
+                basePxW = boxW
+                basePxH = basePxW / dstAspect
+            }
+            val zoomedW = (basePxW / p.zoom).coerceIn(effW * 0.12f, effW)
+            val zoomedH = (zoomedW / dstAspect).coerceIn(effH * 0.12f, effH)
+            finalPxW = min(zoomedW, zoomedH * dstAspect)
+            finalPxH = finalPxW / dstAspect
         }
 
-        val zoomedPxW = (basePxW / p.zoom).coerceIn(effSrcW * 0.12f, effSrcW)
-        val zoomedPxH = (zoomedPxW / dstAspect).coerceIn(effSrcH * 0.12f, effSrcH)
-        val finalPxW = min(zoomedPxW, zoomedPxH * dstAspect)
-        val finalPxH = finalPxW / dstAspect
+        val roundedW = finalPxW.roundToInt().coerceIn(32, effW.roundToInt()).toFloat()
+        val roundedH = finalPxH.roundToInt().coerceIn(32, effH.roundToInt()).toFloat()
 
-        val normW = (finalPxW / effSrcW).coerceIn(0.05f, 1f)
-        val normH = (finalPxH / effSrcH).coerceIn(0.05f, 1f)
+        val centerX = (boxL + boxR) * 0.5f + p.offsetX * effW
+        val centerY = boxT + boxH * yBias + p.offsetY * effH
+        val pxLeft = (centerX - roundedW * 0.5f).coerceIn(0f, max(0f, effW - roundedW))
+        val pxTop = (centerY - roundedH * 0.5f).coerceIn(0f, max(0f, effH - roundedH))
 
-        val anchorCenterX = (safeZone.left + safeZone.right) * 0.5f + p.offsetX
-        val defaultYBias = if (p.mode == ClusterViewMode.MAP_ONLY && isPortrait) 0.62f else 0.50f
-        val anchorCenterY = safeZone.top + zoneH * defaultYBias + p.offsetY
-
-        val left = (anchorCenterX - normW * 0.5f).coerceIn(0f, max(0f, 1f - normW))
-        val top = (anchorCenterY - normH * 0.5f).coerceIn(0f, max(0f, 1f - normH))
         return ClusterCropGeometry(
-            uvRect = CropRect(left, top, left + normW, top + normH).clamped()
+            uvRect = CropRect(
+                left = pxLeft / effW,
+                top = pxTop / effH,
+                right = (pxLeft + roundedW) / effW,
+                bottom = (pxTop + roundedH) / effH
+            ).clamped(),
+            sourcePixelRect = CropRect(pxLeft, pxTop, pxLeft + roundedW, pxTop + roundedH)
         )
     }
 
-    /**
-     * Converts a 4-corner quad UV list (BL, BR, TL, TR) for an FBO top-down readback
-     * (where GL row 0 becomes Bitmap row 0), honoring 0/90/180/270 degree rotation.
-     */
+    private data class SafeBox(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val yBias: Float
+    )
+
     fun buildFboTexCoords(uvRect: CropRect, rotationDeg: Int): FloatArray =
         buildQuadTexCoords(uvRect, rotationDeg, flipVerticalForTopDownReadback = true)
 
-    /**
-     * Converts a 4-corner quad UV list (BL, BR, TL, TR) for a normal upright EGLSurface
-     * (such as MediaCodec's EGL input surface, where V=0 is bottom and V=1 is top).
-     */
     fun buildEglSurfaceTexCoords(uvRect: CropRect, rotationDeg: Int): FloatArray =
         buildQuadTexCoords(uvRect, rotationDeg, flipVerticalForTopDownReadback = false)
 
@@ -280,44 +305,17 @@ object RtxCropCalculator {
     ): FloatArray {
         val l = uvRect.left
         val r = uvRect.right
-        // In OpenGL SurfaceTexture space (before stMatrix), V=1 is image top and V=0 is image bottom.
-        // - For FBO top-down readback (GL row 0 -> Bitmap row 0 = image top): BL gets image top (1 - top).
-        // - For upright EGLSurface (GL row 0 = image bottom): BL gets image bottom (1 - bottom).
         val vForQuadBottom = if (flipVerticalForTopDownReadback) 1f - uvRect.top else 1f - uvRect.bottom
         val vForQuadTop = if (flipVerticalForTopDownReadback) 1f - uvRect.bottom else 1f - uvRect.top
         return when (((rotationDeg % 360) + 360) % 360 / 90 * 90) {
-            90 -> floatArrayOf(
-                r, vForQuadBottom,
-                r, vForQuadTop,
-                l, vForQuadBottom,
-                l, vForQuadTop
-            )
-            180 -> floatArrayOf(
-                r, vForQuadTop,
-                l, vForQuadTop,
-                r, vForQuadBottom,
-                l, vForQuadBottom
-            )
-            270 -> floatArrayOf(
-                l, vForQuadTop,
-                l, vForQuadBottom,
-                r, vForQuadTop,
-                r, vForQuadBottom
-            )
-            else -> floatArrayOf(
-                l, vForQuadBottom,
-                r, vForQuadBottom,
-                l, vForQuadTop,
-                r, vForQuadTop
-            )
+            90 -> floatArrayOf(r, vForQuadBottom, r, vForQuadTop, l, vForQuadBottom, l, vForQuadTop)
+            180 -> floatArrayOf(r, vForQuadTop, l, vForQuadTop, r, vForQuadBottom, l, vForQuadBottom)
+            270 -> floatArrayOf(l, vForQuadTop, l, vForQuadBottom, r, vForQuadTop, r, vForQuadBottom)
+            else -> floatArrayOf(l, vForQuadBottom, r, vForQuadBottom, l, vForQuadTop, r, vForQuadTop)
         }
     }
 }
 
-/**
- * Dedicated preferences store for Tanaav motorcycle projection so upstream Open Headunit
- * preferences stay cleanly isolated. Crop profiles persist per (resolution, theme).
- */
 class RtxClusterSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -363,9 +361,37 @@ class RtxClusterSettings(context: Context) {
         get() = prefs.getString(KEY_LAST_WORKING_PROFILE, null)
         set(value) = prefs.edit().putString(KEY_LAST_WORKING_PROFILE, value).apply()
 
-    fun activeProfile(srcWidth: Int = 800, srcHeight: Int = 480, isNight: Boolean = false): CropProfile {
+    var guidanceMode: GuidanceOverlayMode
+        get() = GuidanceOverlayMode.fromName(prefs.getString(KEY_GUIDANCE_MODE, null))
+        set(value) = prefs.edit().putString(KEY_GUIDANCE_MODE, value.name).apply()
+
+    var hudShowTopManeuver: Boolean
+        get() = prefs.getBoolean(KEY_HUD_TOP, true)
+        set(value) = prefs.edit().putBoolean(KEY_HUD_TOP, value).apply()
+
+    var hudShowRoadName: Boolean
+        get() = prefs.getBoolean(KEY_HUD_ROAD, true)
+        set(value) = prefs.edit().putBoolean(KEY_HUD_ROAD, value).apply()
+
+    var hudShowBottomEta: Boolean
+        get() = prefs.getBoolean(KEY_HUD_ETA, true)
+        set(value) = prefs.edit().putBoolean(KEY_HUD_ETA, value).apply()
+
+    fun hudOverlayConfig(): HudOverlayConfig = HudOverlayConfig(
+        mode = guidanceMode,
+        showTopManeuver = hudShowTopManeuver,
+        showRoadName = hudShowRoadName,
+        showBottomEta = hudShowBottomEta
+    )
+
+    fun activeProfile(
+        srcWidth: Int = 800,
+        srcHeight: Int = 480,
+        dpi: Int = 0,
+        isNight: Boolean = false
+    ): CropProfile {
         val useNight = useSeparateNightProfile && isNight
-        val keyPrefix = RtxCropCalculator.profileSlotKey(srcWidth, srcHeight, useNight)
+        val keyPrefix = RtxCropCalculator.profileSlotKey(srcWidth, srcHeight, dpi, useNight)
         return if (prefs.contains("${keyPrefix}mode")) {
             loadProfile(keyPrefix)
         } else {
@@ -376,16 +402,22 @@ class RtxClusterSettings(context: Context) {
     fun saveActiveProfile(
         srcWidth: Int = 800,
         srcHeight: Int = 480,
+        dpi: Int = 0,
         isNight: Boolean = false,
         profile: CropProfile
     ) {
         val useNight = useSeparateNightProfile && isNight
-        val keyPrefix = RtxCropCalculator.profileSlotKey(srcWidth, srcHeight, useNight)
+        val keyPrefix = RtxCropCalculator.profileSlotKey(srcWidth, srcHeight, dpi, useNight)
         saveProfile(keyPrefix, profile.normalized())
     }
 
-    fun resetProfile(srcWidth: Int = 800, srcHeight: Int = 480, isNight: Boolean = false) {
-        saveActiveProfile(srcWidth, srcHeight, isNight, RtxCropCalculator.recommendedProfile(srcWidth, srcHeight))
+    fun resetProfile(
+        srcWidth: Int = 800,
+        srcHeight: Int = 480,
+        dpi: Int = 0,
+        isNight: Boolean = false
+    ) {
+        saveActiveProfile(srcWidth, srcHeight, dpi, isNight, RtxCropCalculator.recommendedProfile(srcWidth, srcHeight))
     }
 
     private fun loadProfile(prefix: String): CropProfile {
@@ -396,10 +428,10 @@ class RtxClusterSettings(context: Context) {
         val rotationDeg = prefs.getInt("${prefix}rotation_deg", 0)
         val aspectLocked = prefs.getBoolean("${prefix}aspect_locked", true)
         val rect = CropRect(
-            left = prefs.getFloat("${prefix}rect_l", 0.12f),
-            top = prefs.getFloat("${prefix}rect_t", 0.0f),
-            right = prefs.getFloat("${prefix}rect_r", 0.90f),
-            bottom = prefs.getFloat("${prefix}rect_b", 1.0f)
+            left = prefs.getFloat("${prefix}rect_l", 0.0f),
+            top = prefs.getFloat("${prefix}rect_t", 68f / 480f),
+            right = prefs.getFloat("${prefix}rect_r", 416f / 800f),
+            bottom = prefs.getFloat("${prefix}rect_b", 388f / 480f)
         )
         return CropProfile(mode, zoom, offsetX, offsetY, rect, rotationDeg, aspectLocked).normalized()
     }
@@ -430,6 +462,10 @@ class RtxClusterSettings(context: Context) {
         private const val KEY_AUTO_SYNC_NAV = "auto_sync_nav"
         private const val KEY_AUTO_CONNECT_CLUSTER = "auto_connect_cluster"
         private const val KEY_LAST_WORKING_PROFILE = "last_working_display_profile"
+        private const val KEY_GUIDANCE_MODE = "guidance_mode"
+        private const val KEY_HUD_TOP = "hud_show_top"
+        private const val KEY_HUD_ROAD = "hud_show_road"
+        private const val KEY_HUD_ETA = "hud_show_eta"
         const val MIN_CLUSTER_FPS = RtxTiming.MIN_FPS
         const val DEFAULT_CLUSTER_FPS = RtxTiming.DEFAULT_FPS
         const val MAX_CLUSTER_FPS = RtxTiming.MAX_EXPERIMENTAL_FPS
